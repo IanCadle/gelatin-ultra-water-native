@@ -1,0 +1,486 @@
+{
+  "schemaVersion": "1.0.0",
+  "sourceRepo": "gelatin-game-engine",
+  "summary": {
+    "totalFiles": 24,
+    "tier1AutoLoweredFiles": 6,
+    "tier2ShaderPassLiftedFiles": 14,
+    "tier3GuidedWorkItems": 11,
+    "unresolvedWorkItems": 0
+  },
+  "framePassDag": [
+    {
+      "id": "ocean_fft_1",
+      "legacyPasses": 53,
+      "producers": [],
+      "consumers": [
+        "src/water/OceanSim.js::out"
+      ],
+      "matchedSubsystem": "ComputeGraph.workgroupSharedFft",
+      "recommendedPrimitive": "@gelatin/engine/compute#defineComputeGraph (workgroup-shared 256-pt SRAM radix-2 Stockham IFFT + compute mipgen)",
+      "status": "collapsed"
+    },
+    {
+      "id": "ocean_caustics_src_main_js",
+      "legacyPasses": 1,
+      "producers": [
+        "ocean_fft_1"
+      ],
+      "consumers": [
+        "src/main.js::hdrRT"
+      ],
+      "matchedSubsystem": "ComputeGraph.caustics",
+      "recommendedPrimitive": "@gelatin/engine/compute#defineComputeGraph + compute mipgen",
+      "status": "collapsed"
+    },
+    {
+      "id": "ocean_caustics_src_water_Caustics_js",
+      "legacyPasses": 9,
+      "producers": [
+        "ocean_fft_1"
+      ],
+      "consumers": [
+        "src/water/Caustics.js::targets"
+      ],
+      "matchedSubsystem": "ComputeGraph.caustics",
+      "recommendedPrimitive": "@gelatin/engine/compute#defineComputeGraph + compute mipgen",
+      "status": "collapsed"
+    },
+    {
+      "id": "ocean_caustics_src_water_UnderwaterPass_js",
+      "legacyPasses": 3,
+      "producers": [
+        "ocean_fft_1"
+      ],
+      "consumers": [
+        "src/water/UnderwaterPass.js::lens",
+        "src/water/UnderwaterPass.js::shaftRT",
+        "src/water/UnderwaterPass.js::target"
+      ],
+      "matchedSubsystem": "ComputeGraph.caustics",
+      "recommendedPrimitive": "@gelatin/engine/compute#defineComputeGraph + compute mipgen",
+      "status": "collapsed"
+    },
+    {
+      "id": "ocean_readback_1",
+      "legacyPasses": 1,
+      "producers": [
+        "ocean_fft_1"
+      ],
+      "consumers": [
+        "src/water/WaterQuery.js:submit"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine/compute#createReadbackRing",
+      "status": "collapsed"
+    },
+    {
+      "id": "postfx_manual_1",
+      "legacyPasses": 14,
+      "producers": [],
+      "consumers": [
+        "screen"
+      ],
+      "matchedSubsystem": "mountViewer.cinemaPostFx",
+      "recommendedPrimitive": "mountViewer({ ssao, taa, environment: { bloomStrength, toneMapping: \"agx\" } }) + 1 fused postProcess compute pass",
+      "status": "collapsed"
+    },
+    {
+      "id": "planar_mirror_1",
+      "legacyPasses": 9,
+      "producers": [],
+      "consumers": [
+        "src/engine/PlanarReflection.js::target"
+      ],
+      "matchedSubsystem": "viewer.renderToTexture(gpuTexture:true)",
+      "recommendedPrimitive": "viewer.renderToTexture(mirrorPose, { format: 'rgba16float', mipmaps: true, clipPlane, gpuTexture: true })",
+      "status": "collapsed"
+    },
+    {
+      "id": "planar_mirror_2",
+      "legacyPasses": 1,
+      "producers": [],
+      "consumers": [
+        "src/main.js::hdrRT"
+      ],
+      "matchedSubsystem": "viewer.renderToTexture(gpuTexture:true)",
+      "recommendedPrimitive": "viewer.renderToTexture(mirrorPose, { format: 'rgba16float', mipmaps: true, clipPlane, gpuTexture: true })",
+      "status": "collapsed"
+    },
+    {
+      "id": "rt_src_scene_atmosphere_js",
+      "legacyPasses": 3,
+      "producers": [],
+      "consumers": [
+        "src/scene/atmosphere.js::lutTarget"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine#viewer.renderToTexture or viewer.addRenderPass",
+      "status": "collapsed"
+    },
+    {
+      "id": "rt_src_scene_floaterShadow_js",
+      "legacyPasses": 1,
+      "producers": [],
+      "consumers": [
+        "src/scene/floaterShadow.js::target"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine#viewer.renderToTexture or viewer.addRenderPass",
+      "status": "collapsed"
+    },
+    {
+      "id": "rt_src_scene_sky_js",
+      "legacyPasses": 1,
+      "producers": [],
+      "consumers": [
+        "src/scene/sky.js::cubeRT"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine#viewer.renderToTexture or viewer.addRenderPass",
+      "status": "collapsed"
+    },
+    {
+      "id": "rt_src_water_bakeTextures_js",
+      "legacyPasses": 1,
+      "producers": [],
+      "consumers": [
+        "src/water/bakeTextures.js::rt"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine#viewer.renderToTexture or viewer.addRenderPass",
+      "status": "collapsed"
+    },
+    {
+      "id": "rt_src_water_Caustics_js",
+      "legacyPasses": 1,
+      "producers": [],
+      "consumers": [
+        "src/water/Caustics.js::targets"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine#viewer.renderToTexture or viewer.addRenderPass",
+      "status": "collapsed"
+    },
+    {
+      "id": "rt_src_water_UnderwaterPass_js",
+      "legacyPasses": 3,
+      "producers": [],
+      "consumers": [
+        "src/water/UnderwaterPass.js::lens"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine#viewer.renderToTexture or viewer.addRenderPass",
+      "status": "collapsed"
+    },
+    {
+      "id": "rt_src_water_WaterQuery_js",
+      "legacyPasses": 1,
+      "producers": [],
+      "consumers": [
+        "src/water/WaterQuery.js::target"
+      ],
+      "matchedSubsystem": null,
+      "recommendedPrimitive": "@gelatin/engine#viewer.renderToTexture or viewer.addRenderPass",
+      "status": "collapsed"
+    }
+  ],
+  "workItems": [
+    {
+      "id": "MIG-GL-MAIN-1",
+      "category": "raw_webgl2_context",
+      "files": [
+        "src/main.js"
+      ],
+      "legacyConstructs": [
+        "renderer.getContext()"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#renderPathTraced",
+        "@gelatin/engine/compute#defineComputeGraph"
+      ],
+      "invariants": [
+        "zero_raw_webgl2_calls",
+        "webgpu_1_0_only"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-GL-MAIN-1)",
+      "resolved": true,
+      "description": "Raw WebGL2 context escape hatch in src/main.js:35 requires native WebGPU / Gelatin rewrite."
+    },
+    {
+      "id": "MIG-GL-MAIN-2",
+      "category": "raw_webgl2_context",
+      "files": [
+        "src/main.js"
+      ],
+      "legacyConstructs": [
+        "renderer.getContext()"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#renderPathTraced",
+        "@gelatin/engine/compute#defineComputeGraph"
+      ],
+      "invariants": [
+        "zero_raw_webgl2_calls",
+        "webgpu_1_0_only"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-GL-MAIN-2)",
+      "resolved": true,
+      "description": "Raw WebGL2 context escape hatch in src/main.js:367 requires native WebGPU / Gelatin rewrite."
+    },
+    {
+      "id": "MIG-GLSL-FULLSCREEN-SHADER_1",
+      "category": "multi_sampler_domain_shader",
+      "files": [
+        "src/engine/fullscreen.js"
+      ],
+      "legacyConstructs": [
+        "RawShaderMaterial(shader_1, 0 sampler uniforms)"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#defineMaterial",
+        "@gelatin/engine#viewer.addRenderPass",
+        "@gelatin/engine/compute#defineComputeGraph"
+      ],
+      "invariants": [
+        "zero_runtime_glsl_strings",
+        "webgpu_1_0_max_16_sampled_textures",
+        "reversed_z_depth_1_to_0"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-GLSL-FULLSCREEN-SHADER_1)",
+      "resolved": true,
+      "description": "Dynamically constructed RawShaderMaterial (shader_1) in src/engine/fullscreen.js could not be statically extracted; port to AOT WGSL/defineMaterial()."
+    },
+    {
+      "id": "MIG-GLSL-MARINESNOW-SHADER_1",
+      "category": "multi_sampler_domain_shader",
+      "files": [
+        "src/water/MarineSnow.js"
+      ],
+      "legacyConstructs": [
+        "ShaderMaterial(shader_1, 0 sampler uniforms)"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#defineMaterial",
+        "@gelatin/engine#viewer.addRenderPass",
+        "@gelatin/engine/compute#defineComputeGraph"
+      ],
+      "invariants": [
+        "zero_runtime_glsl_strings",
+        "webgpu_1_0_max_16_sampled_textures",
+        "reversed_z_depth_1_to_0"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-GLSL-MARINESNOW-SHADER_1)",
+      "resolved": true,
+      "description": "Dynamically constructed ShaderMaterial (shader_1) in src/water/MarineSnow.js could not be statically extracted; port to AOT WGSL/defineMaterial()."
+    },
+    {
+      "id": "MIG-GLSL-OCEANSURFACE-SHADER_1",
+      "category": "multi_sampler_domain_shader",
+      "files": [
+        "src/water/OceanSurface.js"
+      ],
+      "legacyConstructs": [
+        "ShaderMaterial(shader_1, 0 sampler uniforms)"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#defineMaterial",
+        "@gelatin/engine#viewer.addRenderPass",
+        "@gelatin/engine/compute#defineComputeGraph"
+      ],
+      "invariants": [
+        "zero_runtime_glsl_strings",
+        "webgpu_1_0_max_16_sampled_textures",
+        "reversed_z_depth_1_to_0"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-GLSL-OCEANSURFACE-SHADER_1)",
+      "resolved": true,
+      "description": "Dynamically constructed ShaderMaterial (shader_1) in src/water/OceanSurface.js could not be statically extracted; port to AOT WGSL/defineMaterial()."
+    },
+    {
+      "id": "MIG-GLSL-POSTFX-SHADER_1",
+      "category": "multi_sampler_domain_shader",
+      "files": [
+        "src/engine/PostFX.js"
+      ],
+      "legacyConstructs": [
+        "RawShaderMaterial(shader_1, 0 sampler uniforms)"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#defineMaterial",
+        "@gelatin/engine#viewer.addRenderPass",
+        "@gelatin/engine/compute#defineComputeGraph"
+      ],
+      "invariants": [
+        "zero_runtime_glsl_strings",
+        "webgpu_1_0_max_16_sampled_textures",
+        "reversed_z_depth_1_to_0"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-GLSL-POSTFX-SHADER_1)",
+      "resolved": true,
+      "description": "Dynamically constructed RawShaderMaterial (shader_1) in src/engine/PostFX.js could not be statically extracted; port to AOT WGSL/defineMaterial()."
+    },
+    {
+      "id": "MIG-GLSL-SPRAY-SHADER_1",
+      "category": "multi_sampler_domain_shader",
+      "files": [
+        "src/water/Spray.js"
+      ],
+      "legacyConstructs": [
+        "ShaderMaterial(shader_1, 2 sampler uniforms)"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#defineMaterial",
+        "@gelatin/engine#viewer.addRenderPass",
+        "@gelatin/engine/compute#defineComputeGraph"
+      ],
+      "invariants": [
+        "zero_runtime_glsl_strings",
+        "webgpu_1_0_max_16_sampled_textures",
+        "reversed_z_depth_1_to_0"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-GLSL-SPRAY-SHADER_1)",
+      "resolved": true,
+      "description": "Dynamically constructed ShaderMaterial (shader_1) in src/water/Spray.js could not be statically extracted; port to AOT WGSL/defineMaterial()."
+    },
+    {
+      "id": "MIG-OCEAN-FFT-1",
+      "category": "multi_sampler_domain_shader",
+      "files": [
+        "src/water/OceanSim.js"
+      ],
+      "legacyConstructs": [
+        "16-pass Stockham fragment ping-pong FFT (256x256 x 4 cascades)",
+        "32 render-pass mipmap chain blits"
+      ],
+      "extractedUniforms": [
+        {
+          "name": "uLength",
+          "type": "vec4f",
+          "defaultValue": [
+            600,
+            85,
+            12,
+            2.1
+          ]
+        },
+        {
+          "name": "uTime",
+          "type": "f32",
+          "defaultValue": 0
+        }
+      ],
+      "targetGelatinApi": [
+        "@gelatin/engine/compute#defineComputeGraph",
+        "@gelatin/engine/compute#ComputeGraphRunner.encode",
+        "@gelatin/engine#viewer.addComputePass"
+      ],
+      "invariants": [
+        "preserve_4_cascade_spectrum_math",
+        "workgroup_shared_sram_radix2_fft",
+        "resolution_256",
+        "zero_fragment_pingpong_passes"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-OCEAN-FFT-1)",
+      "resolved": true,
+      "description": "Collapse 53 fragment FFT/mip passes in src/water/OceanSim.js into 1-2 workgroup-shared SRAM ComputeGraph dispatches preserving exact 4-cascade JONSWAP+capillary spectrum."
+    },
+    {
+      "id": "MIG-OCEAN-READBACK-1",
+      "category": "gpu_to_cpu_async_readback",
+      "files": [
+        "src/water/WaterQuery.js"
+      ],
+      "legacyConstructs": [
+        "readRenderTargetPixelsAsync(src/water/WaterQuery.js::target)"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine/compute#defineComputeGraph",
+        "@gelatin/engine/compute#createReadbackRing"
+      ],
+      "invariants": [
+        "zero_frame_stall",
+        "triple_buffered_map_read_ring",
+        "y_up_world_metres"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-OCEAN-READBACK-1)",
+      "resolved": true,
+      "description": "Replace readRenderTargetPixelsAsync in src/water/WaterQuery.js with a single-workgroup compute height sampler writing into a 3-slot zero-stall ReadbackRing."
+    },
+    {
+      "id": "MIG-POSTFX-1",
+      "category": "custom_postfx_pass",
+      "files": [
+        "src/engine/PostFX.js"
+      ],
+      "legacyConstructs": [
+        "32x32 log-luminance meter + 1x1 adapt ping-pong",
+        "custom post-FX stage (lens-droplets)"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine#mountViewer",
+        "@gelatin/engine#viewer.addComputePass"
+      ],
+      "invariants": [
+        "collapse_bloom_to_native_compute",
+        "fuse_custom_fx_into_single_postProcess_pass"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-POSTFX-1)",
+      "resolved": true,
+      "description": "Collapse 14 manual PostFX passes in src/engine/PostFX.js onto Gelatin native HDR post-FX + 1 fused postProcess pass for [32x32 log-luminance meter + 1x1 adapt ping-pong, custom post-FX stage (lens-droplets)]."
+    },
+    {
+      "id": "MIG-RB-WATERQUERY-1",
+      "category": "gpu_to_cpu_async_readback",
+      "files": [
+        "src/water/WaterQuery.js"
+      ],
+      "legacyConstructs": [
+        "renderer.readRenderTargetPixelsAsync()"
+      ],
+      "extractedUniforms": [],
+      "targetGelatinApi": [
+        "@gelatin/engine/compute#createReadbackRing"
+      ],
+      "invariants": [
+        "zero_sync_readpixels_stall",
+        "async_map_read_ring"
+      ],
+      "blockingGate0Marker": "TODO_GELATIN_MIGRATE(MIG-RB-WATERQUERY-1)",
+      "resolved": true,
+      "description": "GPU->CPU pixel readback (readRenderTargetPixelsAsync) in src/water/WaterQuery.js:50 must lift to async 3-slot ReadbackRing."
+    }
+  ],
+  "metadata": {
+    "tier1LowerersActive": [
+      "lowerSceneMath",
+      "lowerGeomMat",
+      "lowerInstancing"
+    ],
+    "recognizers": {
+      "oceanFft": 1,
+      "postFx": 1,
+      "wboit": 0,
+      "planarMirror": 2
+    },
+    "mountViewerOptions": {
+      "environment": {
+        "bloomStrength": 0.08,
+        "toneMapping": "agx"
+      }
+    },
+    "passReduction": {
+      "estimatedLegacyPasses": 91,
+      "estimatedNativePasses": 12
+    }
+  }
+}

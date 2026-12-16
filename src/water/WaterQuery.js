@@ -1,0 +1,157 @@
+// Zero-stall GPU -> CPU water height & displacement query using @gelatin/engine/compute createReadbackRing (Gap G2).
+// Runs in a single workgroup inside the main frame's preShadow compute pass (0 mid-frame stalls, 0 extra submits).
+import { createReadbackRing } from '@gelatin/engine/compute';
+import { WATER_UNIFORMS_WGSL, SHORE_FUNCS_WGSL, WATER_FUNCS_WGSL } from './waterWgsl.js';
+
+export const WATER_QUERY_WGSL = /* wgsl */`
+${WATER_UNIFORMS_WGSL}
+
+struct QueryMeta {
+  count: u32,
+  pad0: u32,
+  pad1: u32,
+  pad2: u32,
+};
+
+@group(0) @binding(0) var<uniform> u_w: WaterShared;
+@group(0) @binding(1) var<uniform> u_q: QueryMeta;
+@group(0) @binding(2) var dispArray: texture_2d_array<f32>;
+@group(0) @binding(3) var shoreTex: texture_2d<f32>;
+@group(0) @binding(4) var travelTex: texture_2d<f32>;
+@group(0) @binding(5) var surfTex: texture_2d<f32>;
+@group(0) @binding(6) var linRepSmp: sampler;
+@group(0) @binding(7) var linClampSmp: sampler;
+@group(0) @binding(8) var<storage, read> queryPts: array<vec2f>;
+@group(0) @binding(9) var<storage, read_write> queryOut: array<vec4f>;
+
+${SHORE_FUNCS_WGSL}
+${WATER_FUNCS_WGSL}
+
+@compute @workgroup_size(64, 1, 1)
+fn cs_water_query(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= u_q.count) { return; }
+  let q = queryPts[idx];
+  let d = waterAt(q, vec3f(0.0));
+  queryOut[idx] = vec4f(d.y, d.x, d.z, 1.0);
+}
+`;
+
+export class WaterQuery {
+  constructor(device, sharedBuf, ocean, shore, samplers, capacity = 512) {
+    this.device = device;
+    this.ocean = ocean;
+    this.capacity = capacity;
+
+    this.metaBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.ptsBuf = device.createBuffer({ size: capacity * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.outBuf = device.createBuffer({ size: capacity * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    this.ring = createReadbackRing(device, capacity * 16, { slots: 3, label: 'uw-water-query' });
+
+    const bgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d-array' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 7, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+        { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      ],
+    });
+    this.pipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+      compute: { module: device.createShaderModule({ code: WATER_QUERY_WGSL }), entryPoint: 'cs_water_query' },
+    });
+    this.bindGroups = [0, 1].map((p) => device.createBindGroup({
+      layout: bgl,
+      entries: [
+        { binding: 0, resource: { buffer: sharedBuf } },
+        { binding: 1, resource: { buffer: this.metaBuf } },
+        { binding: 2, resource: ocean.dispViews[p] },
+        { binding: 3, resource: shore.texture },
+        { binding: 4, resource: shore.travel },
+        { binding: 5, resource: shore.surf },
+        { binding: 6, resource: samplers.linRep },
+        { binding: 7, resource: samplers.linClamp },
+        { binding: 8, resource: { buffer: this.ptsBuf } },
+        { binding: 9, resource: { buffer: this.outBuf } },
+      ],
+    }));
+
+    this._metaU32 = new Uint32Array(4);
+    this._pendingCount = 0;
+    this._pendingMeta = [];
+    this._lastGen = 0;
+
+    // Public readback state matching upstream Floaters contract
+    this.result = new Float32Array(capacity * 4);
+    this.resultCount = 0;
+    this.resultTag = -1;
+    this.resultTime = 0;
+  }
+
+  /** Pull latest completed ring snapshot (non-blocking, zero stalls). */
+  poll() {
+    const snap = this.ring.latest();
+    if (snap.generation > this._lastGen) {
+      this._lastGen = snap.generation;
+      const f32 = this.ring.latestFloat32();
+      this.result.set(f32);
+      const meta = this._pendingMeta.shift();
+      if (meta) {
+        this.resultCount = meta.count;
+        this.resultTag = meta.tag;
+        this.resultTime = meta.time;
+      }
+    }
+  }
+
+  /** Stage query points for this frame's compute dispatch. */
+  prepare(xz, count, tag, time) {
+    const n = Math.min(count | 0, this.capacity);
+    this._pendingCount = n;
+    this._queuedTag = tag;
+    this._queuedTime = time;
+    if (n <= 0) return;
+    this._metaU32[0] = n;
+    this.device.queue.writeBuffer(this.metaBuf, 0, this._metaU32);
+    this.device.queue.writeBuffer(this.ptsBuf, 0, xz.buffer, xz.byteOffset, n * 8);
+  }
+
+  /** Encode single-workgroup query dispatch onto the open preShadow compute pass. */
+  encodeDispatch(pass) {
+    if (this._pendingCount <= 0) return;
+    pass.setPipeline(this.pipeline);
+    pass.setBindGroup(0, this.bindGroups[this.ocean.parity]);
+    pass.dispatchWorkgroups(Math.ceil(this._pendingCount / 64), 1, 1);
+  }
+
+  /** Encode zero-stall copy into ReadbackRing right after compute pass closes. */
+  encodeCopy(encoder) {
+    if (this._pendingCount <= 0) return;
+    const copied = this.ring.encodeCopy(encoder, this.outBuf, 0, this.capacity * 16);
+    if (copied) {
+      this._pendingMeta.push({ count: this._pendingCount, tag: this._queuedTag, time: this._queuedTime });
+      if (this._pendingMeta.length > 6) this._pendingMeta.shift();
+      this._needsSubmitKick = true;
+    }
+  }
+
+  /** Kick off async mapAsync after main encoder submission completes. */
+  notifySubmitted() {
+    if (!this._needsSubmitKick) return;
+    this._needsSubmitKick = false;
+    this.ring.onSubmitted();
+  }
+
+  dispose() {
+    this.ring.dispose();
+    this.metaBuf.destroy();
+    this.ptsBuf.destroy();
+    this.outBuf.destroy();
+  }
+}

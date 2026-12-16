@@ -41,7 +41,7 @@
     <div class="pRow"><b id="pFps">–</b><i>FPS</i><span><em id="pMode">VSYNC</em><br><span id="pMs"></span></span></div>
     <canvas id="pGraph" width="456" height="48"></canvas>
     <button id="pUncap" type="button" title="Render frames back-to-back instead of once per display refresh, so the counter shows what this machine can do. The screen still updates at its own rate.">Uncap FPS</button>
-    <button id="pBench" type="button" title="Render 300 frames back-to-back with the scene paused and time them on the GPU. The screen freezes for about a second while it runs.">Run benchmark</button>
+    <button id="pBench" type="button" title="Measure 300 moving frames with up to three in flight. GPU percentiles require WebGPU timestamps.">Run benchmark</button>
     <div id="hud"></div>
   </div>
   <script type="module" src="/src/main.js"></script>

@@ -724,7 +724,7 @@ export class PostFX {
   }
 
   /** Encode ALL post-process compute work (underwater + 128x128 auto-exposure + 6-level CoD AW bloom) in 1 compute pass! */
-  encodeCompute(encoder, hdrColorView, resolvedDepthView, dt, nearSurface, fullSubmerged) {
+  encodeCompute(encoder, hdrColorView, resolvedDepthView, dt, nearSurface, fullSubmerged, timer = null) {
     if (!hdrColorView || !resolvedDepthView) return;
     const p = this.params;
     const safeDt = dt > 0 ? Math.min(dt, 1) : 0;
@@ -791,7 +791,7 @@ export class PostFX {
 
     if (!nearSurface && !p.autoExposure && !(p.bloomStrength > 0)) return;
 
-    const pass = encoder.beginComputePass();
+    const pass = encoder.beginComputePass({ timestampWrites: timer?.writes('post') });
     // 1. Underwater lens + half-res god-rays + apply (SKIPPED completely when above water!)
     if (nearSurface) {
       this._underwater.encodeCompute(pass, hdrColorView, resolvedDepthView, true, fullSubmerged);

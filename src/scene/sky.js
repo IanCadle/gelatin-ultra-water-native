@@ -438,7 +438,7 @@ export class SkySystem {
   }
 
   /** Recompute sunDir/sunColor and bake atmosphere LUTs + sky cubemap + mips in 1 compute pass. */
-  update(encoder = null) {
+  update(encoder = null, timer = null) {
     const p = this.params;
     const phi = ((90 - p.elevation) * Math.PI) / 180;
     const theta = (p.azimuth * Math.PI) / 180;
@@ -466,7 +466,7 @@ export class SkySystem {
 
     const ownEnc = !encoder;
     const enc = encoder ?? this.device.createCommandEncoder();
-    const pass = enc.beginComputePass();
+    const pass = enc.beginComputePass({ timestampWrites: timer?.writes('sky') });
     this.atmosphere.encode(pass);
     pass.setPipeline(this.bakePipe);
     pass.setBindGroup(0, this.bakeBg);

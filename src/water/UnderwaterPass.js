@@ -96,7 +96,8 @@ fn cs_uw_shafts(@builtin(global_invocation_id) gid: vec3u) {
     let range = min(dist, u_w.underParams.z);
     let STEPS = 24;
     let stepL = range / f32(STEPS);
-    let jit = fract(52.9829189 * fract(dot(vec2f(gid.xy) + 0.5, vec2f(0.06711056, 0.00583715))) + u_w.underFlags.y * 0.618034);
+    let fragCoordYUp = vec2f(f32(gid.x) + 0.5, f32(outDim.y - 1u - gid.y) + 0.5);
+    let jit = fract(52.9829189 * fract(dot(fragCoordYUp, vec2f(0.06711056, 0.00583715))) + u_w.underFlags.y * 0.618034);
     let mu = dot(dir, -rs);
     let g = 0.7;
     let phase = (1.0 - g * g) / (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * mu, 0.01), 1.5)) + 0.04;

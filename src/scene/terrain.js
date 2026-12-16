@@ -193,7 +193,7 @@ struct DrawConfig {
   metallic: f32,
 };
 
-// Group 0: Shared world uniforms, textures & rock shelter data (9 sampled textures <= 16 limit)
+// Group 0: Shared world uniforms, textures & rock shelter data (11 sampled textures <= 16 limit)
 @group(0) @binding(0) var<uniform> u_w: WaterShared;
 @group(0) @binding(1) var<uniform> u_cam: CamOverride;
 @group(0) @binding(2) var linRepSmp: sampler;
@@ -209,6 +209,8 @@ struct DrawConfig {
 @group(0) @binding(12) var floatShadowTex: texture_depth_2d;
 @group(0) @binding(13) var rockIdxTex: texture_2d<i32>;
 @group(0) @binding(14) var<storage, read> rockData: array<vec4f>;
+@group(0) @binding(15) var skyIrrCube: texture_cube<f32>;
+@group(0) @binding(16) var skyPrefCube: texture_cube<f32>;
 
 // Group 1: Per-draw config + instance model matrices
 @group(1) @binding(0) var<uniform> u_draw: DrawConfig;
@@ -239,14 +241,9 @@ fn vs_terrain(v: TerIn, @builtin(instance_index) ii: u32) -> TerOut {
   if (u_draw.mode != 0u) {
     let m = models[u_draw.baseInst + ii];
     wp = (m * vec4f(v.pos, 1.0)).xyz;
-    // Cofactor matrix handles non-uniform rock scaling accurately
-    let r0 = m[0].xyz;
-    let r1 = m[1].xyz;
-    let r2 = m[2].xyz;
-    let c0 = cross(r1, r2);
-    let c1 = cross(r2, r0);
-    let c2 = cross(r0, r1);
-    wn = normalize(c0 * v.norm.x + c1 * v.norm.y + c2 * v.norm.z);
+    // Match upstream terrain.js:222-226 (mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal)
+    // so non-uniformly scaled rocks (e.g. heroRock [9, 6, 7.5]) share exact flat_ salt-bleach & crag bump basis.
+    wn = normalize((m * vec4f(v.norm, 0.0)).xyz);
   }
   var vp = u_w.viewProj;
   if (u_cam.eyeFlags.w > 0.5) { vp = u_cam.viewProj; }
@@ -362,12 +359,13 @@ fn fs_terrain(i: TerOut) -> @location(0) vec4f {
   let sunDir = u_w.sunDirBias.xyz;
   let sunColor = u_w.sunColorFloatBias.xyz;
   let absorption = u_w.absorptionSkyLod.xyz;
-  let skyMaxLod = u_w.absorptionSkyLod.w;
 
   // Uniform control flow derivatives (move rock-only dpdx/dpdy/fwPosLen inside uniform mode == 1u!)
   let fwXZ = fwidth(i.wPos.xz);
 
   let Ng = normalize(i.wNrm);
+  let dxyN = max(abs(dpdx(Ng)), abs(dpdy(Ng)));
+  let geoRough = max(max(dxyN.x, dxyN.y), dxyN.z);
   let hgt = i.wPos.y;
   let flat_ = clamp(Ng.y, 0.0, 1.0);
 
@@ -388,7 +386,7 @@ fn fs_terrain(i: TerOut) -> @location(0) vec4f {
       let tide = (1.0 - smoothstep(0.4, 1.3 + 0.6 * r1, hgt)) * smoothstep(-3.0, -0.8, hgt);
       rockCol = mix(rockCol, vec3f(0.10, 0.11, 0.07) * (0.7 + 0.6 * r2), tide * 0.8);
       rockCol = mix(rockCol, vec3f(0.80, 0.78, 0.72), smoothstep(0.7, 0.92, flat_) * smoothstep(1.0, 2.0, hgt) * smoothstep(0.55, 0.8, r2) * 0.55);
-      albedo = rockCol * i.vCol; // vertex cavity AO
+      albedo = rockCol; // vertex cavity AO applied after wet-pore darkening (matches upstream vertex-color multiply order)
 
       // 3D rock crag bump strictly inside uniform mode == 1u & main pass (skipped in blurred half-res reflection)
       if (!isRefl) {
@@ -457,6 +455,10 @@ fn fs_terrain(i: TerOut) -> @location(0) vec4f {
     let sunPath = wdepth / max(-rsun.y, 0.1);
     albedo *= exp(-absorption * (sunPath * 0.6 + wdepth * 0.4));
   }
+  if (u_draw.mode == 1u) {
+    albedo *= i.vCol;
+  }
+  rough = min(max(rough, 0.045) + geoRough, 1.0);
 
   let under = select(smoothstep(0.05, -0.25, hgt), 0.0, isRefl);
   var shadowAt = i.wPos + Ng * 0.04;
@@ -506,14 +508,32 @@ fn fs_terrain(i: TerOut) -> @location(0) vec4f {
     }
   }
 
-  let R = reflect(-V, N);
-  let irrLod = max(skyMaxLod - 1.0, 0.0);
-  let envDiff = textureSampleLevel(skyCube, linClampSmp, vec3f(N.x, max(N.y, 0.0), N.z), irrLod).rgb;
-  let envSpec = textureSampleLevel(skyCube, linClampSmp, vec3f(R.x, max(R.y, 0.0), R.z), rough * skyMaxLod).rgb;
-  let ab = brdfEnvAB(rough, NoV);
-  let Fss = F0 * ab.x + vec3f(ab.y);
-  let envScale = 0.9;
-  let indirect = ((1.0 - Fss) * (1.0 - metal) * albedo * envDiff + Fss * envSpec) * envScale;
+  // Exact Three.js MeshStandardMaterial PMREM IBL (RE_IndirectSpecular_Physical + Fdez-Aguera multiscattering)
+  let r2 = rough * rough;
+  let r4 = r2 * r2;
+  let R = normalize(mix(reflect(-V, N), N, r4));
+  let envScale = select(0.9, 1.0, u_draw.mode == 2u);
+  let envDiff = textureSampleLevel(skyIrrCube, linClampSmp, N, 0.0).rgb * envScale;
+  let envSpec = textureSampleLevel(skyPrefCube, linClampSmp, R, rough * 4.0).rgb * envScale;
+  let fab = brdfEnvAB(rough, NoV);
+  let ess = fab.x + fab.y;
+  let ems = 1.0 - ess;
+  // Dielectric multiscattering (F0 = 0.04)
+  let fssD = vec3f(0.04 * fab.x + fab.y);
+  let favgD = vec3f(0.04 + 0.96 * 0.047619);
+  let fmsD = fssD * favgD / max(vec3f(1.0) - ems * favgD, vec3f(1e-4));
+  let msD = fmsD * ems;
+  // Metallic multiscattering (F0 = albedo)
+  let fssM = albedo * fab.x + vec3f(fab.y);
+  let favgM = albedo + (vec3f(1.0) - albedo) * 0.047619;
+  let fmsM = fssM * favgM / max(vec3f(1.0) - ems * favgM, vec3f(1e-4));
+  let msM = fmsM * ems;
+  let singleScatter = mix(fssD, fssM, metal);
+  let multiScatter = mix(msD, msM, metal);
+  let totalScatterD = fssD + msD;
+  let indirectSpec = envSpec * singleScatter + envDiff * multiScatter;
+  let indirectDiff = albedo * (1.0 - metal) * (vec3f(1.0) - totalScatterD) * envDiff;
+  let indirect = indirectSpec + indirectDiff;
 
   var outgoing = directDiff + directSpec + indirect;
 
@@ -656,6 +676,8 @@ export class TerrainSystem {
         { binding: 12, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d' } },
         { binding: 13, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'sint', viewDimension: '2d' } },
         { binding: 14, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 15, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: 'cube' } },
+        { binding: 16, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: 'cube' } },
       ],
     });
     const bgl1 = device.createBindGroupLayout({
@@ -700,6 +722,8 @@ export class TerrainSystem {
         { binding: 12, resource: shadows.floatDepthView },
         { binding: 13, resource: this.rockIdxView },
         { binding: 14, resource: { buffer: this.rockDataBuf } },
+        { binding: 15, resource: sky.irrCube },
+        { binding: 16, resource: sky.prefCube },
       ],
     });
     this.mainBg0 = mkBg0(this.mainCamBuf);

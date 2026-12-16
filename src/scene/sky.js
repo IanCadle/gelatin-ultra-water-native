@@ -4,6 +4,9 @@ import { Atmosphere, ATMO_COMMON_WGSL, OBSERVER_ALTITUDE, atmosphereCoefficients
 import { WATER_UNIFORMS_WGSL } from '../water/waterWgsl.js';
 
 const CUBE_SIZE = 1024;
+const IRR_SIZE = 32;
+const PREF_SIZE = 64;
+const PREF_MIPS = 5;
 const CLOUD_H = 2.5;
 
 const smoothstepJs = (x, a, b) => {
@@ -121,6 +124,126 @@ fn cs_bake_sky_cube(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
+const CUBE_FACE_DIR_WGSL = /* wgsl */`
+const PI: f32 = 3.14159265359;
+const TWO_PI: f32 = 6.28318530718;
+
+fn faceDir(uv: vec2f, face: u32) -> vec3f {
+  let c = uv * 2.0 - 1.0;
+  if (face == 0u) { return vec3f( 1.0, -c.y, -c.x); }
+  if (face == 1u) { return vec3f(-1.0, -c.y,  c.x); }
+  if (face == 2u) { return vec3f( c.x,  1.0,  c.y); }
+  if (face == 3u) { return vec3f( c.x, -1.0, -c.y); }
+  if (face == 4u) { return vec3f( c.x, -c.y,  1.0); }
+  return vec3f(-c.x, -c.y, -1.0);
+}
+
+fn radicalInverseVdC(bitsIn: u32) -> f32 {
+  var b = (bitsIn << 16u) | (bitsIn >> 16u);
+  b = ((b & 0x55555555u) << 1u) | ((b & 0xAAAAAAAAu) >> 1u);
+  b = ((b & 0x33333333u) << 2u) | ((b & 0xCCCCCCCCu) >> 2u);
+  b = ((b & 0x0F0F0F0Fu) << 4u) | ((b & 0xF0F0F0F0u) >> 4u);
+  b = ((b & 0x00FF00FFu) << 8u) | ((b & 0xFF00FF00u) >> 8u);
+  return f32(b) * 2.3283064365386963e-10;
+}
+`;
+
+// Cosine-weighted hemisphere irradiance bake (32^2 x 6 rgba16float) matching Three.js PMREMGenerator diffuse IBL
+// (integrates full sphere including lower dark-ocean hemisphere; baked only inside sky.update() -> 0 steady-state cost!).
+export const SKY_IRR_BAKE_WGSL = /* wgsl */`
+${CUBE_FACE_DIR_WGSL}
+
+@group(0) @binding(0) var skyCube: texture_cube<f32>;
+@group(0) @binding(1) var linSmp: sampler;
+@group(0) @binding(2) var dstIrr: texture_storage_2d_array<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_bake_sky_irr(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= ${IRR_SIZE}u || gid.y >= ${IRR_SIZE}u || gid.z >= 6u) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / f32(${IRR_SIZE}u);
+  let N = normalize(faceDir(uv, gid.z));
+  let upVec = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.999);
+  let T = normalize(cross(upVec, N));
+  let B = cross(N, T);
+
+  const SAMPLES: u32 = 128u;
+  const SA_TEXEL: f32 = 4.0 * PI / (6.0 * f32(${CUBE_SIZE}u) * f32(${CUBE_SIZE}u));
+  var acc = vec3f(0.0);
+  for (var i = 0u; i < SAMPLES; i++) {
+    let u1 = (f32(i) + 0.5) / f32(SAMPLES);
+    let u2 = radicalInverseVdC(i);
+    let cosTheta = sqrt(max(1.0 - u2, 1e-6));
+    let sinTheta = sqrt(max(u2, 0.0));
+    let phi = TWO_PI * u1;
+    let L = T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + N * cosTheta;
+    let saSample = PI / (f32(SAMPLES) * max(cosTheta, 0.05));
+    let lod = clamp(0.5 * log2(saSample / SA_TEXEL), 2.0, 6.0);
+    acc += textureSampleLevel(skyCube, linSmp, L, lod).rgb;
+  }
+  textureStore(dstIrr, vec2i(gid.xy), i32(gid.z), vec4f(acc / f32(SAMPLES), 1.0));
+}
+`;
+
+// GGX importance-sampled specular PMREM prefilter bake (64^2 x 6 rgba16float, 5 mips: rough = 0, 0.25, 0.5, 0.75, 1.0).
+export const SKY_PREF_BAKE_WGSL = /* wgsl */`
+${CUBE_FACE_DIR_WGSL}
+
+struct PrefParams {
+  size: u32,
+  pad0: u32,
+  rough: f32,
+  pad1: f32,
+};
+
+@group(0) @binding(0) var<uniform> u_pref: PrefParams;
+@group(0) @binding(1) var skyCube: texture_cube<f32>;
+@group(0) @binding(2) var linSmp: sampler;
+@group(0) @binding(3) var dstPref: texture_storage_2d_array<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_bake_sky_pref(@builtin(global_invocation_id) gid: vec3u) {
+  if (gid.x >= u_pref.size || gid.y >= u_pref.size || gid.z >= 6u) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / f32(u_pref.size);
+  let N = normalize(faceDir(uv, gid.z));
+  if (u_pref.rough <= 0.001) {
+    let sharp = textureSampleLevel(skyCube, linSmp, N, 0.0).rgb;
+    textureStore(dstPref, vec2i(gid.xy), i32(gid.z), vec4f(sharp, 1.0));
+    return;
+  }
+
+  let upVec = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(N.y) > 0.999);
+  let T = normalize(cross(upVec, N));
+  let B = cross(N, T);
+  let a = max(u_pref.rough * u_pref.rough, 1e-4);
+  let a2 = a * a;
+
+  const SAMPLES: u32 = 64u;
+  const SA_TEXEL: f32 = 4.0 * PI / (6.0 * f32(${CUBE_SIZE}u) * f32(${CUBE_SIZE}u));
+  var acc = vec3f(0.0);
+  var wSum = 0.0;
+  for (var i = 0u; i < SAMPLES; i++) {
+    let u1 = (f32(i) + 0.5) / f32(SAMPLES);
+    let u2 = radicalInverseVdC(i);
+    let phi = TWO_PI * u1;
+    let cosTheta = sqrt(clamp((1.0 - u2) / (1.0 + (a2 - 1.0) * u2), 0.0, 1.0));
+    let sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+    let H = T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + N * cosTheta;
+    let L = 2.0 * dot(N, H) * H - N;
+    let NoL = dot(N, L);
+    if (NoL > 0.0) {
+      let denom = cosTheta * cosTheta * (a2 - 1.0) + 1.0;
+      let D = a2 / max(PI * denom * denom, 1e-6);
+      let pdf = max(D * 0.25, 1e-6);
+      let saSample = 1.0 / (f32(SAMPLES) * pdf);
+      let lod = clamp(0.5 * log2(saSample / SA_TEXEL), 0.0, f32(${Math.log2(CUBE_SIZE)}u));
+      acc += textureSampleLevel(skyCube, linSmp, L, lod).rgb * NoL;
+      wSum += NoL;
+    }
+  }
+  textureStore(dstPref, vec2i(gid.xy), i32(gid.z), vec4f(acc / max(wSum, 1e-5), 1.0));
+}
+`;
+
 export const SKY_BG_WGSL = /* wgsl */`
 ${WATER_UNIFORMS_WGSL}
 
@@ -179,6 +302,80 @@ export class SkySystem {
     this.cube = this.cubeTex.createView({ dimension: 'cube', baseMipLevel: 0, mipLevelCount: mipCount });
     this._cubeMip0 = this.cubeTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: 6, baseMipLevel: 0, mipLevelCount: 1 });
     this._cubeMipPlan = mipgen.preparePow2(this.cubeTex, CUBE_SIZE, CUBE_SIZE, mipCount, 6, 'rgba16float');
+
+    // PMREM diffuse irradiance (32^2 x 6) & GGX specular prefilter (64^2 x 6, 5 mips) — baked strictly on sun updates
+    this.irrTex = device.createTexture({
+      size: [IRR_SIZE, IRR_SIZE, 6],
+      mipLevelCount: 1,
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      label: 'uw-sky-irr-cube',
+    });
+    this.irrCube = this.irrTex.createView({ dimension: 'cube', baseMipLevel: 0, mipLevelCount: 1 });
+    this._irrStorage = this.irrTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: 6, baseMipLevel: 0, mipLevelCount: 1 });
+
+    this.prefTex = device.createTexture({
+      size: [PREF_SIZE, PREF_SIZE, 6],
+      mipLevelCount: PREF_MIPS,
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      label: 'uw-sky-pref-cube',
+    });
+    this.prefCube = this.prefTex.createView({ dimension: 'cube', baseMipLevel: 0, mipLevelCount: PREF_MIPS });
+
+    const irrBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: 'cube' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
+      ],
+    });
+    this.irrPipe = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [irrBgl] }),
+      compute: { module: device.createShaderModule({ code: SKY_IRR_BAKE_WGSL }), entryPoint: 'cs_bake_sky_irr' },
+    });
+    this.irrBg = device.createBindGroup({
+      layout: irrBgl,
+      entries: [
+        { binding: 0, resource: this.cube },
+        { binding: 1, resource: samplers.linClamp },
+        { binding: 2, resource: this._irrStorage },
+      ],
+    });
+
+    const prefBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: 'cube' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
+      ],
+    });
+    this.prefPipe = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [prefBgl] }),
+      compute: { module: device.createShaderModule({ code: SKY_PREF_BAKE_WGSL }), entryPoint: 'cs_bake_sky_pref' },
+    });
+    this._prefMips = [];
+    for (let m = 0; m < PREF_MIPS; m++) {
+      const sz = Math.max(1, PREF_SIZE >> m);
+      const rough = m / (PREF_MIPS - 1);
+      const buf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const ab = new ArrayBuffer(16);
+      new Uint32Array(ab, 0, 2).set([sz, 0]);
+      new Float32Array(ab, 8, 2).set([rough, 0]);
+      device.queue.writeBuffer(buf, 0, ab);
+      const view = this.prefTex.createView({ dimension: '2d-array', baseArrayLayer: 0, arrayLayerCount: 6, baseMipLevel: m, mipLevelCount: 1 });
+      const bg = device.createBindGroup({
+        layout: prefBgl,
+        entries: [
+          { binding: 0, resource: { buffer: buf } },
+          { binding: 1, resource: this.cube },
+          { binding: 2, resource: samplers.linClamp },
+          { binding: 3, resource: view },
+        ],
+      });
+      this._prefMips.push({ sz, buf, bg });
+    }
 
     const bakeBgl = device.createBindGroupLayout({
       entries: [
@@ -275,6 +472,15 @@ export class SkySystem {
     pass.setBindGroup(0, this.bakeBg);
     pass.dispatchWorkgroups(Math.ceil(CUBE_SIZE / 8), Math.ceil(CUBE_SIZE / 8), 6);
     this.mipgen.encode(pass, this._cubeMipPlan);
+    pass.setPipeline(this.irrPipe);
+    pass.setBindGroup(0, this.irrBg);
+    pass.dispatchWorkgroups(Math.ceil(IRR_SIZE / 8), Math.ceil(IRR_SIZE / 8), 6);
+    pass.setPipeline(this.prefPipe);
+    for (let m = 0; m < this._prefMips.length; m++) {
+      const pm = this._prefMips[m];
+      pass.setBindGroup(0, pm.bg);
+      pass.dispatchWorkgroups(Math.ceil(pm.sz / 8), Math.ceil(pm.sz / 8), 6);
+    }
     pass.end();
     if (ownEnc) this.device.queue.submit([enc.finish()]);
   }
@@ -288,6 +494,9 @@ export class SkySystem {
   dispose() {
     this.atmosphere.dispose();
     this.cubeTex.destroy();
+    this.irrTex.destroy();
+    this.prefTex.destroy();
+    for (const pm of this._prefMips) pm.buf.destroy();
     this.atmoBuf.destroy();
   }
 }

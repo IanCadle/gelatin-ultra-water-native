@@ -45,7 +45,7 @@ fn slopeBSpline(uv: vec2f, lod: f32) -> vec2f {
   let f3 = f2 * f;
   let w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
   let w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
-  let w2 = (1.0 + 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  let w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
   let w3 = f3 / 6.0;
   let g0 = w0 + w1;
   let g1 = w2 + w3;
@@ -105,8 +105,9 @@ function buildPlaneGrid2D(span) {
       const b = a + 1;
       const c = a + cols;
       const d = c + 1;
-      indices[k++] = a; indices[k++] = c; indices[k++] = b;
-      indices[k++] = b; indices[k++] = c; indices[k++] = d;
+      // Split along (a <-> d) matching upstream PlaneGeometry diagonal so folded caustic cusps align 1:1!
+      indices[k++] = c; indices[k++] = a; indices[k++] = d;
+      indices[k++] = a; indices[k++] = b; indices[k++] = d;
     }
   }
   return { verts, indices };

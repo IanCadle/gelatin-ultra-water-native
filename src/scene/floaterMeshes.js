@@ -192,22 +192,6 @@ function solidVolCentroidX(positions) {
   return { vol: Math.abs(vol), cx: vol !== 0 ? cx / vol : 0 };
 }
 
-function computeFlatNormals(positions) {
-  const normals = new Float32Array(positions.length);
-  for (let i = 0; i < positions.length; i += 9) {
-    const ax = positions[i], ay = positions[i + 1], az = positions[i + 2];
-    const abx = positions[i + 3] - ax, aby = positions[i + 4] - ay, abz = positions[i + 5] - az;
-    const acx = positions[i + 6] - ax, acy = positions[i + 7] - ay, acz = positions[i + 8] - az;
-    let nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
-    const len = Math.hypot(nx, ny, nz) || 1;
-    nx /= len; ny /= len; nz /= len;
-    for (let k = 0; k < 3; k++) {
-      normals[i + k * 3] = nx; normals[i + k * 3 + 1] = ny; normals[i + k * 3 + 2] = nz;
-    }
-  }
-  return normals;
-}
-
 function buildCrate() {
   const rnd = rng(11), S = 0.9, h = S / 2, T = 0.09, o = h - T / 2;
   const inner = S - 2 * T, N = 5, pw = inner / N;
@@ -302,29 +286,71 @@ function buildBoat() {
   const rows = [under, under, stripe, white, trim];
   const planks = Array.from({ length: SZ }, (_, k) => (k === 0 || k === SZ - 1 ? trim : col(0xb08655, 0.9 + 0.2 * rnd())));
 
-  const posList = [], colList = [];
-  const pushTri = (a, b, c, color) => {
-    posList.push(...a, ...b, ...c);
-    colList.push(...color, ...color, ...color);
-  };
+  const posList = [], nrmList = [], colList = [];
 
-  // Build 6 subdivided faces of unit cube [-0.5, 0.5]^3 mapped through hull(u,v,w)
+  // Build 6 subdivided faces of unit cube [-0.5, 0.5]^3 mapped through hull(u,v,w) with smooth per-face welded
+  // vertex normals matching Three.js BoxGeometry.computeVertexNormals() before toNonIndexed() (crisp face seams).
   const addPlane = (faceIdx, nU, nV, mapFn) => {
+    const stride = nU + 1;
+    const vCount = (nU + 1) * (nV + 1);
+    const origPts = new Array(vCount);
+    const hullPts = new Array(vCount);
+    const accNrm = new Float32Array(vCount * 3);
+    for (let j = 0; j <= nV; j++) {
+      const vf = j / nV - 0.5;
+      for (let i = 0; i <= nU; i++) {
+        const k = j * stride + i;
+        const p = mapFn(i / nU - 0.5, vf);
+        origPts[k] = p;
+        hullPts[k] = hull(p[0], p[1], p[2]);
+      }
+    }
+    const accumTri = (ia, ib, ic) => {
+      const a = hullPts[ia], b = hullPts[ib], c = hullPts[ic];
+      const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+      const acx = c[0] - a[0], acy = c[1] - a[1], acz = c[2] - a[2];
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      for (const idx of [ia, ib, ic]) {
+        accNrm[idx * 3] += nx;
+        accNrm[idx * 3 + 1] += ny;
+        accNrm[idx * 3 + 2] += nz;
+      }
+    };
     for (let j = 0; j < nV; j++) {
       for (let i = 0; i < nU; i++) {
-        const u0 = i / nU - 0.5, u1 = (i + 1) / nU - 0.5;
-        const v0 = j / nV - 0.5, v1 = (j + 1) / nV - 0.5;
-        const p00 = mapFn(u0, v0), p10 = mapFn(u1, v0), p11 = mapFn(u1, v1), p01 = mapFn(u0, v1);
-        const h00 = hull(...p00), h10 = hull(...p10), h11 = hull(...p11), h01 = hull(...p01);
-        const pickColor = (a, b, c) => {
-          const avgV = (a[1] + b[1] + c[1]) / 3 + 0.5;
-          const avgW = (a[2] + b[2] + c[2]) / 3 + 0.5;
-          if (faceIdx === 3) return under;
-          if (faceIdx === 2) return planks[Math.min(SZ - 1, Math.max(0, Math.floor(avgW * SZ)))];
-          return rows[Math.min(SY - 1, Math.max(0, Math.floor(avgV * SY)))];
-        };
-        pushTri(h00, h10, h11, pickColor(p00, p10, p11));
-        pushTri(h00, h11, h01, pickColor(p00, p11, p01));
+        const k00 = j * stride + i, k10 = k00 + 1, k01 = k00 + stride, k11 = k01 + 1;
+        accumTri(k00, k10, k11);
+        accumTri(k00, k11, k01);
+      }
+    }
+    for (let k = 0; k < vCount; k++) {
+      const o = k * 3;
+      const len = Math.hypot(accNrm[o], accNrm[o + 1], accNrm[o + 2]) || 1;
+      accNrm[o] /= len; accNrm[o + 1] /= len; accNrm[o + 2] /= len;
+    }
+    const pickColor = (a, b, c) => {
+      const avgV = (a[1] + b[1] + c[1]) / 3 + 0.5;
+      const avgW = (a[2] + b[2] + c[2]) / 3 + 0.5;
+      if (faceIdx === 3) return under;
+      if (faceIdx === 2) return planks[Math.min(SZ - 1, Math.max(0, Math.floor(avgW * SZ)))];
+      return rows[Math.min(SY - 1, Math.max(0, Math.floor(avgV * SY)))];
+    };
+    const emitTri = (ia, ib, ic) => {
+      const color = pickColor(origPts[ia], origPts[ib], origPts[ic]);
+      for (const idx of [ia, ib, ic]) {
+        const hp = hullPts[idx];
+        posList.push(hp[0], hp[1], hp[2]);
+        nrmList.push(accNrm[idx * 3], accNrm[idx * 3 + 1], accNrm[idx * 3 + 2]);
+        colList.push(color[0], color[1], color[2]);
+      }
+    };
+    for (let j = 0; j < nV; j++) {
+      for (let i = 0; i < nU; i++) {
+        const k00 = j * stride + i, k10 = k00 + 1, k01 = k00 + stride, k11 = k01 + 1;
+        emitTri(k00, k10, k11);
+        emitTri(k00, k11, k01);
       }
     }
   };
@@ -337,7 +363,7 @@ function buildBoat() {
   addPlane(5, SX, SY, (s, t) => [-s, t, -0.5]);
 
   const hullPos = new Float32Array(posList);
-  const hullPart = { positions: hullPos, normals: computeFlatNormals(hullPos), colors: new Float32Array(colList) };
+  const hullPart = { positions: hullPos, normals: new Float32Array(nrmList), colors: new Float32Array(colList) };
   const { vol, cx } = solidVolCentroidX(hullPos);
 
   const parts = [hullPart];

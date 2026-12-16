@@ -108,7 +108,7 @@ const samplers = {
     magFilter: 'linear',
     minFilter: 'linear',
     mipmapFilter: 'linear',
-    maxAnisotropy: 4,
+    maxAnisotropy: 16,
   }),
   linClamp: device.createSampler({
     addressModeU: 'clamp-to-edge',

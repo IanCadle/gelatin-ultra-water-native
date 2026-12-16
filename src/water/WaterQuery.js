@@ -84,7 +84,8 @@ export class WaterQuery {
 
     this._metaU32 = new Uint32Array(4);
     this._pendingCount = 0;
-    this._pendingMeta = [];
+    this._copySeq = 0;
+    this._metaByFrame = new Map();
     this._lastGen = 0;
 
     // Public readback state matching upstream Floaters contract
@@ -99,13 +100,17 @@ export class WaterQuery {
     const snap = this.ring.latest();
     if (snap.generation > this._lastGen) {
       this._lastGen = snap.generation;
-      const f32 = this.ring.latestFloat32();
-      this.result.set(f32);
-      const meta = this._pendingMeta.shift();
+      const meta = this._metaByFrame.get(snap.frame);
       if (meta) {
+        const f32 = this.ring.latestFloat32();
+        const n4 = Math.min(meta.count, this.capacity) * 4;
+        this.result.set(f32.subarray(0, n4), 0);
         this.resultCount = meta.count;
         this.resultTag = meta.tag;
         this.resultTime = meta.time;
+      }
+      for (const k of this._metaByFrame.keys()) {
+        if (k <= snap.frame) this._metaByFrame.delete(k);
       }
     }
   }
@@ -133,10 +138,15 @@ export class WaterQuery {
   /** Encode zero-stall copy into ReadbackRing right after compute pass closes. */
   encodeCopy(encoder) {
     if (this._pendingCount <= 0) return;
-    const copied = this.ring.encodeCopy(encoder, this.outBuf, 0, this.capacity * 16);
+    const copyBytes = Math.min(this._pendingCount, this.capacity) * 16;
+    const copied = this.ring.encodeCopy(encoder, this.outBuf, 0, copyBytes);
     if (copied) {
-      this._pendingMeta.push({ count: this._pendingCount, tag: this._queuedTag, time: this._queuedTime });
-      if (this._pendingMeta.length > 6) this._pendingMeta.shift();
+      this._copySeq++;
+      this._metaByFrame.set(this._copySeq, {
+        count: this._pendingCount,
+        tag: this._queuedTag,
+        time: this._queuedTime,
+      });
       this._needsSubmitKick = true;
     }
   }

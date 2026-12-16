@@ -25,14 +25,8 @@ function buildPolarGrid(angular) {
   const radii = [];
   for (let r = INNER / 16; r < INNER * 0.99; r *= 1.12) radii.push(r);
   const innerRingEnd = radii.length;
-  // Exact full geometric density up to r = 120 (960+ m near/mid-field), then smoothly relax radial step
-  // past r = 120 to eliminate hundreds of sub-pixel horizon sliver rings & 2x2 quad overshading!
-  for (let r = INNER; r < OUTER; ) {
-    radii.push(r);
-    const t = Math.max(0, Math.min(1, (r - 120) / 380));
-    const smooth = t * t * (3 - 2 * t);
-    r *= q + 0.06 * smooth;
-  }
+  // Exact uniform geometric progression matching upstream Ultra-Water (1:1 vertex positions & displacement LODs!)
+  for (let r = INNER; r < OUTER; r *= q) radii.push(r);
   radii.push(SKIRT);
   const verts = new Float32Array((1 + radii.length * angular) * 2);
   let v = 2; // vertex 0 = (0, 0)
@@ -46,7 +40,7 @@ function buildPolarGrid(angular) {
 
   // Pack indices into: [0] tiny always-drawn core (center fan + inner rings r < 2), followed by 8 45-deg angular sectors!
   const idx = [];
-  const coreRings = Math.min(radii.length - 1, innerRingEnd + 16);
+  const coreRings = Math.min(radii.length - 1, innerRingEnd + 24);
   for (let a = 0; a < angular; a++) idx.push(0, 1 + ((a + 1) % angular), 1 + a);
   for (let ring = 0; ring < coreRings; ring++) {
     const i0 = 1 + ring * angular, i1 = i0 + angular;
@@ -118,9 +112,7 @@ fn vs_ocean(@location(0) localXZ: vec2f) -> OceanVsOut {
   let scale = select(u_w.waveDampGrid.z, 1.0, r > ${(OUTER * 2).toFixed(1)});
   let camPos = u_w.camPosTime.xyz;
   let xz = camPos.xz + localXZ * scale;
-  // Match Nyquist band-limiting cell spacing to exact radial ring growth (prevents far-horizon aliasing!)
-  let rSmooth = smoothstep(120.0, 500.0, r);
-  let cell = max(r, ${INNER.toFixed(1)}) * (u_w.waveDampGrid.w + 0.06 * rSmooth) * scale;
+  let cell = max(r, ${INNER.toFixed(1)}) * u_w.waveDampGrid.w * scale;
 
   // Conservative sphere-frustum cull in view space before 10+ texture fetches (~72% of 360-deg polar grid culled!)
   let vp0 = (u_w.viewMat * vec4f(xz.x, 0.0, xz.y, 1.0)).xyz;
@@ -653,7 +645,7 @@ export class OceanSurface {
     }
     renderPass.drawIndexed(grid.coreCount, 1, 0);
     const yaw = Math.atan2(camFwd[2], camFwd[0]);
-    const halfH = Math.atan(Math.tan(fovY * 0.5) * Math.max(aspect, 1)) + 0.35;
+    const halfH = Math.atan(Math.tan(fovY * 0.5) * Math.max(aspect, 1)) + 0.45;
     const secs = grid.sectors;
     for (let i = 0; i < secs.length; i++) {
       const s = secs[i];

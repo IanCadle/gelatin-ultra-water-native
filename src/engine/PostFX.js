@@ -1,13 +1,14 @@
 // Native WebGPU Fused PostFX + Underwater Composite (17 legacy passes -> 2 passes!):
 // Pass A (1 GPUComputePassEncoder, stage: 'postProcess'):
-//   1. Underwater lens + half-res god-rays (when nearSurface)
-//   2. Underwater apply into hdrCopy (when nearSurface, else direct copy)
-//   3. Single-dispatch workgroup-reduced Auto-Exposure metering & temporal EMA adaptation
-//   4. 2-dispatch CoD AW dual-filter compute Bloom (downsample 3 mips + tent upsample)
+//   1. Underwater lens + half-res god-rays + apply (when nearSurface, else direct HDR input)
+//   2. Single-dispatch 128x128 R2-jittered workgroup Auto-Exposure metering & temporal EMA adaptation
+//   3. Exact 6-level CoD AW 13-tap Karis-per-group downsample + 5x 9-tap additive tent upsample Bloom
 // Pass B (1 RenderPass, stage: 'postProcess'):
 //   Fused Exposure + Lens Droplets & Sliding Streaks + Bloom + Exact Ultra-Water Rec2020 AgX
 //   (contrast=1.12, saturation=1.3) + Vignette 0.08 + IEC sRGB + TPDF dither!
 import { WATER_UNIFORMS_WGSL } from '../water/waterWgsl.js';
+
+const BLOOM_LEVELS = 6;
 
 export const POST_UW_APPLY_WGSL = /* wgsl */`
 ${WATER_UNIFORMS_WGSL}
@@ -82,8 +83,10 @@ fn cs_uw_apply(@builtin(global_invocation_id) gid: vec3u) {
   }
   d = max(d, 0.0);
 
+  // WebGPU Y-down UV: map to upstream Y-up wobble phase (1.0 - uv0.y) and negate dy offset!
   let tTime = u_w.camPosTime.w;
-  let uv = clamp(uv0 + vec2f(sin(uv0.y * 37.0 + tTime * 1.9), cos(uv0.x * 29.0 + tTime * 1.6)) * 0.0012, vec2f(0.001), vec2f(0.999));
+  let uvYUp = 1.0 - uv0.y;
+  let uv = clamp(uv0 + vec2f(sin(uvYUp * 37.0 + tTime * 1.9), -cos(uv0.x * 29.0 + tTime * 1.6)) * 0.0012, vec2f(0.001), vec2f(0.999));
   let pxI = clamp(vec2i(uv * vec2f(dim)), vec2i(0), vec2i(dim) - vec2i(1));
   var col = textureSampleLevel(srcHdr, linClampSmp, uv, 0.0).rgb;
   let tagA = textureLoad(srcHdr, pxI, 0).a;
@@ -119,7 +122,7 @@ fn cs_uw_apply(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
-// Single-dispatch 16x16 workgroup auto-exposure metering + temporal EMA adaptation (replaces 2 render passes!).
+// Single-dispatch 16x16 workgroup auto-exposure metering (8x8 taps/thread = exact 128x128 R2-jittered grid matching upstream!)
 export const POST_AUTO_EXPOSURE_WGSL = /* wgsl */`
 struct ExpUniforms {
   jitter: vec2f,
@@ -140,18 +143,18 @@ fn cs_auto_exposure(
   @builtin(local_invocation_id) lid: vec3u,
   @builtin(local_invocation_index) lidx: u32
 ) {
-  // 16x16 threads x 4x4 sub-cells = 64x64 R2-jittered grid (4096 samples, rock-solid log-mean exposure)
+  // 16x16 threads x 8x8 sub-cells = exact 128x128 R2-jittered grid (16,384 samples matching upstream 32x32 x 4x4!)
   var acc = 0.0;
-  for (var sy = 0; sy < 4; sy++) {
-    for (var sx = 0; sx < 4; sx++) {
-      let cell = vec2f(f32(lid.x * 4u + u32(sx)), f32(lid.y * 4u + u32(sy)));
-      let uv = (cell + u_exp.jitter) * (1.0 / 64.0);
+  for (var sy = 0u; sy < 8u; sy++) {
+    for (var sx = 0u; sx < 8u; sx++) {
+      let cell = vec2f(f32(lid.x * 8u + sx), f32(lid.y * 8u + sy));
+      let uv = vec2f((cell.x + u_exp.jitter.x) * (1.0 / 128.0), 1.0 - (cell.y + u_exp.jitter.y) * (1.0 / 128.0));
       let c = max(textureSampleLevel(hdrTex, linSmp, uv, 0.0).rgb, vec3f(0.0));
       let l = clamp(dot(c, vec3f(0.2126, 0.7152, 0.0722)), 1e-4, 64.0);
       acc += log2(l);
     }
   }
-  sums[lidx] = acc * (1.0 / 16.0);
+  sums[lidx] = acc * (1.0 / 64.0);
   workgroupBarrier();
 
   for (var stride = 128u; stride > 0u; stride >>= 1u) {
@@ -170,120 +173,140 @@ fn cs_auto_exposure(
 }
 `;
 
-// 2-dispatch compute bloom (prefilter + 3-level dual-filter downsample in dispatch 1, tent combine in dispatch 2)
+// Exact CoD AW 13-tap Karis-per-group prefilter downsample (full -> 1/2 res)
 export const POST_BLOOM_WGSL = /* wgsl */`
-struct BloomUniforms {
-  texel0: vec2f,
-  texel1: vec2f,
-  texel2: vec2f,
-  texel3: vec2f,
-  curve: vec4f,    // threshold-knee, 2*knee, 0.25/knee, threshold
-  clampPad: vec4f, // x = clamp
+struct BloomPreUniforms {
+  texelClamp: vec4f, // xy = source texel size (1/W, 1/H), z = clamp, w = unused
+  curve: vec4f,      // threshold-knee, 2*knee, 0.25/knee, threshold
 };
 
-@group(0) @binding(0) var<uniform> u_bl: BloomUniforms;
+@group(0) @binding(0) var<uniform> u_bl: BloomPreUniforms;
 @group(0) @binding(1) var srcTex: texture_2d<f32>;
 @group(0) @binding(2) var linSmp: sampler;
-@group(0) @binding(3) var dst0: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(4) var dst1: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(5) var dst2: texture_storage_2d<rgba16float, write>;
-
-var<workgroup> shB: array<vec3f, 256>;
+@group(0) @binding(3) var dstTex: texture_storage_2d<rgba16float, write>;
 
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 
 fn preTap(uv: vec2f) -> vec3f {
   var c = max(textureSampleLevel(srcTex, linSmp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0).rgb, vec3f(0.0));
   var l = max(luma(c), 1e-4);
-  c *= min(1.0, u_bl.clampPad.x / l);
-  l = min(l, u_bl.clampPad.x);
+  c *= min(1.0, u_bl.texelClamp.z / l);
+  l = min(l, u_bl.texelClamp.z);
   let q = clamp(l - u_bl.curve.x, 0.0, u_bl.curve.y);
   return c * (max(u_bl.curve.z * q * q, l - u_bl.curve.w) / l);
 }
 
-@compute @workgroup_size(16, 16, 1)
-fn cs_bloom_down(
-  @builtin(workgroup_id) wid: vec3u,
-  @builtin(local_invocation_id) lid: vec3u,
-  @builtin(local_invocation_index) lidx: u32
-) {
-  let d0 = textureDimensions(dst0);
-  let p0 = wid.xy * 16u + lid.xy;
-  let uv = (vec2f(p0) + 0.5) / vec2f(d0);
-  let t = u_bl.texel0;
-  // Fast 5-tap Karis-weighted hardware-bilinear box filter (2.6x fewer full-res f16 fetches than 13-tap!)
-  let c0 = preTap(uv);
-  let c1 = preTap(uv + vec2f(-1.0, -1.0) * t);
-  let c2 = preTap(uv + vec2f( 1.0, -1.0) * t);
-  let c3 = preTap(uv + vec2f(-1.0,  1.0) * t);
-  let c4 = preTap(uv + vec2f( 1.0,  1.0) * t);
-  let w0 = 0.25 / (1.0 + luma(c0));
-  let w1 = 0.1875 / (1.0 + luma(c1));
-  let w2 = 0.1875 / (1.0 + luma(c2));
-  let w3 = 0.1875 / (1.0 + luma(c3));
-  let w4 = 0.1875 / (1.0 + luma(c4));
-  let r0 = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / (w0 + w1 + w2 + w3 + w4);
-
-  if (p0.x < d0.x && p0.y < d0.y) { textureStore(dst0, vec2i(p0), vec4f(r0, 1.0)); }
-  shB[lidx] = r0;
-  workgroupBarrier();
-
-  if ((lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
-    let i0 = lid.y * 16u + lid.x;
-    let r1 = 0.25 * (shB[i0] + shB[i0 + 1u] + shB[i0 + 16u] + shB[i0 + 17u]);
-    let p1 = wid.xy * 8u + (lid.xy >> vec2u(1u));
-    let d1 = textureDimensions(dst1);
-    if (p1.x < d1.x && p1.y < d1.y) { textureStore(dst1, vec2i(p1), vec4f(r1, 1.0)); }
-    shB[i0] = r1;
-  }
-  workgroupBarrier();
-
-  if ((lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {
-    let i0 = lid.y * 16u + lid.x;
-    let r2 = 0.25 * (shB[i0] + shB[i0 + 2u] + shB[i0 + 32u] + shB[i0 + 34u]);
-    let p2 = wid.xy * 4u + (lid.xy >> vec2u(2u));
-    let d2 = textureDimensions(dst2);
-    if (p2.x < d2.x && p2.y < d2.y) { textureStore(dst2, vec2i(p2), vec4f(r2, 1.0)); }
-  }
+@compute @workgroup_size(8, 8, 1)
+fn cs_bloom_prefilter(@builtin(global_invocation_id) gid: vec3u) {
+  let dim = textureDimensions(dstTex);
+  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / vec2f(dim);
+  let t = u_bl.texelClamp.xy;
+  let a = preTap(uv + vec2f(-2.0,  2.0) * t);
+  let b = preTap(uv + vec2f( 0.0,  2.0) * t);
+  let c = preTap(uv + vec2f( 2.0,  2.0) * t);
+  let d = preTap(uv + vec2f(-2.0,  0.0) * t);
+  let e = preTap(uv);
+  let f = preTap(uv + vec2f( 2.0,  0.0) * t);
+  let g = preTap(uv + vec2f(-2.0, -2.0) * t);
+  let h = preTap(uv + vec2f( 0.0, -2.0) * t);
+  let k = preTap(uv + vec2f( 2.0, -2.0) * t);
+  let j = preTap(uv + vec2f(-1.0,  1.0) * t);
+  let m = preTap(uv + vec2f( 1.0,  1.0) * t);
+  let n = preTap(uv + vec2f(-1.0, -1.0) * t);
+  let o = preTap(uv + vec2f( 1.0, -1.0) * t);
+  let g0 = (a + b + d + e) * 0.25;
+  let g1 = (b + c + e + f) * 0.25;
+  let g2 = (d + e + g + h) * 0.25;
+  let g3 = (e + f + h + k) * 0.25;
+  let g4 = (j + m + n + o) * 0.25;
+  let w0 = 0.125 / (1.0 + luma(g0));
+  let w1 = 0.125 / (1.0 + luma(g1));
+  let w2 = 0.125 / (1.0 + luma(g2));
+  let w3 = 0.125 / (1.0 + luma(g3));
+  let w4 = 0.5   / (1.0 + luma(g4));
+  let r = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / (w0 + w1 + w2 + w3 + w4);
+  textureStore(dstTex, vec2i(gid.xy), vec4f(r, 1.0));
 }
 `;
 
-export const POST_BLOOM_UP_WGSL = /* wgsl */`
-struct BloomUniforms {
-  texel0: vec2f,
-  texel1: vec2f,
-  texel2: vec2f,
-  texel3: vec2f,
-  curve: vec4f,
-  clampPad: vec4f,
+// Exact CoD AW 13-tap dual-filter downsample (levels 1..5: 1/4 -> 1/64)
+export const POST_BLOOM_DOWN_WGSL = /* wgsl */`
+struct BloomStepUniforms {
+  texel: vec4f, // xy = source texel size
 };
 
-@group(0) @binding(0) var<uniform> u_bl: BloomUniforms;
-@group(0) @binding(1) var b0Tex: texture_2d<f32>;
-@group(0) @binding(2) var b1Tex: texture_2d<f32>;
-@group(0) @binding(3) var b2Tex: texture_2d<f32>;
-@group(0) @binding(4) var linSmp: sampler;
-@group(0) @binding(5) var dstOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(0) var<uniform> u_st: BloomStepUniforms;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+@group(0) @binding(2) var linSmp: sampler;
+@group(0) @binding(3) var dstTex: texture_storage_2d<rgba16float, write>;
 
-fn tent4(tex: texture_2d<f32>, uv: vec2f, tx: vec2f) -> vec3f {
-  let d = tx * 0.5;
-  return (
-    textureSampleLevel(tex, linSmp, clamp(uv + vec2f(-d.x, -d.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb
-    + textureSampleLevel(tex, linSmp, clamp(uv + vec2f( d.x, -d.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb
-    + textureSampleLevel(tex, linSmp, clamp(uv + vec2f(-d.x,  d.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb
-    + textureSampleLevel(tex, linSmp, clamp(uv + vec2f( d.x,  d.y), vec2f(0.0), vec2f(1.0)), 0.0).rgb
-  ) * 0.25;
+fn tap(uv: vec2f) -> vec3f {
+  return textureSampleLevel(srcTex, linSmp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_bloom_down(@builtin(global_invocation_id) gid: vec3u) {
+  let dim = textureDimensions(dstTex);
+  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / vec2f(dim);
+  let t = u_st.texel.xy;
+  let a = tap(uv + vec2f(-2.0,  2.0) * t);
+  let b = tap(uv + vec2f( 0.0,  2.0) * t);
+  let c = tap(uv + vec2f( 2.0,  2.0) * t);
+  let d = tap(uv + vec2f(-2.0,  0.0) * t);
+  let e = tap(uv);
+  let f = tap(uv + vec2f( 2.0,  0.0) * t);
+  let g = tap(uv + vec2f(-2.0, -2.0) * t);
+  let h = tap(uv + vec2f( 0.0, -2.0) * t);
+  let k = tap(uv + vec2f( 2.0, -2.0) * t);
+  let j = tap(uv + vec2f(-1.0,  1.0) * t);
+  let m = tap(uv + vec2f( 1.0,  1.0) * t);
+  let n = tap(uv + vec2f(-1.0, -1.0) * t);
+  let o = tap(uv + vec2f( 1.0, -1.0) * t);
+  let g0 = (a + b + d + e) * 0.25;
+  let g1 = (b + c + e + f) * 0.25;
+  let g2 = (d + e + g + h) * 0.25;
+  let g3 = (e + f + h + k) * 0.25;
+  let g4 = (j + m + n + o) * 0.25;
+  let r = g4 * 0.5 + (g0 + g1 + g2 + g3) * 0.125;
+  textureStore(dstTex, vec2i(gid.xy), vec4f(r, 1.0));
+}
+`;
+
+// Exact 9-tap 3x3 tent upsample added onto the finer pyramid level (levels 4..0 -> full 6-level additive sum!)
+export const POST_BLOOM_UP_WGSL = /* wgsl */`
+struct BloomStepUniforms {
+  texel: vec4f, // xy = coarse source texel size
+};
+
+@group(0) @binding(0) var<uniform> u_st: BloomStepUniforms;
+@group(0) @binding(1) var coarseTex: texture_2d<f32>;
+@group(0) @binding(2) var baseTex: texture_2d<f32>;
+@group(0) @binding(3) var linSmp: sampler;
+@group(0) @binding(4) var dstTex: texture_storage_2d<rgba16float, write>;
+
+fn ctap(uv: vec2f) -> vec3f {
+  return textureSampleLevel(coarseTex, linSmp, clamp(uv, vec2f(0.0), vec2f(1.0)), 0.0).rgb;
 }
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_bloom_up(@builtin(global_invocation_id) gid: vec3u) {
-  let dim = textureDimensions(dstOut);
+  let dim = textureDimensions(dstTex);
   if (gid.x >= dim.x || gid.y >= dim.y) { return; }
   let uv = (vec2f(gid.xy) + 0.5) / vec2f(dim);
-  let c0 = textureSampleLevel(b0Tex, linSmp, uv, 0.0).rgb;
-  let c1 = tent4(b1Tex, uv, u_bl.texel2 * 1.5);
-  let c2 = tent4(b2Tex, uv, u_bl.texel3 * 2.0);
-  textureStore(dstOut, vec2i(gid.xy), vec4f(max(c0 * 0.25 + c1 * 0.40 + c2 * 0.35, vec3f(0.0)), 1.0));
+  let t = u_st.texel.xy;
+  let s = ctap(uv + vec2f(-t.x, -t.y))
+        + ctap(uv + vec2f( 0.0, -t.y)) * 2.0
+        + ctap(uv + vec2f( t.x, -t.y))
+        + ctap(uv + vec2f(-t.x,  0.0)) * 2.0
+        + ctap(uv) * 4.0
+        + ctap(uv + vec2f( t.x,  0.0)) * 2.0
+        + ctap(uv + vec2f(-t.x,  t.y))
+        + ctap(uv + vec2f( 0.0,  t.y)) * 2.0
+        + ctap(uv + vec2f( t.x,  t.y));
+  let base = textureLoad(baseTex, vec2i(gid.xy), 0).rgb;
+  textureStore(dstTex, vec2i(gid.xy), vec4f(max(base + s * (1.0 / 16.0), vec3f(0.0)), 1.0));
 }
 `;
 
@@ -425,7 +448,8 @@ fn fs_post(i: PostOut) -> @location(0) vec4f {
   let d = (i.uv - 0.5) * 1.41421356;
   c = agxUltraWater(c, u_p.expoClamp.z, u_p.expoClamp.w) * (1.0 - 0.08 * dot(d, d));
   let srgb = select(pow(max(c, vec3f(1e-6)), vec3f(1.0 / 2.4)) * 1.055 - 0.055, c * 12.92, c <= vec3f(0.0031308));
-  let n = hash33(vec3f(i.clip.xy, u_p.framePad.x)) + hash33(vec3f(i.clip.xy, u_p.framePad.x + 17.0));
+  let fc = vec2f(i.clip.x, u_p.dropParams.w - i.clip.y);
+  let n = hash33(vec3f(fc, u_p.framePad.x)) + hash33(vec3f(fc, u_p.framePad.x + 17.0));
   return vec4f(clamp(srgb + (n - 1.0) * (1.0 / 255.0), vec3f(0.0), vec3f(1.0)), 1.0);
 }
 `;
@@ -463,10 +487,10 @@ export class PostFX {
 
     this.expStateBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.expUniBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.bloomUniBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.bloomPreBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.compUniBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this._expF32 = new Float32Array(8);
-    this._bloomF32 = new Float32Array(16);
+    this._bloomPreF32 = new Float32Array(8);
     this._compF32 = new Float32Array(16);
 
     // 1. Underwater apply / HDR copy pipeline
@@ -501,20 +525,31 @@ export class PostFX {
       compute: { module: device.createShaderModule({ code: POST_AUTO_EXPOSURE_WGSL }), entryPoint: 'cs_auto_exposure' },
     });
 
-    // 3. 2-dispatch Compute Bloom pipelines
+    // 3. Exact 6-level CoD AW Compute Bloom pipelines (prefilter + 5 downsamples + 5 additive 9-tap tent upsamples)
+    this.blPreBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+        { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+      ],
+    });
+    this.blPrePipe = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [this.blPreBgl] }),
+      compute: { module: device.createShaderModule({ code: POST_BLOOM_WGSL }), entryPoint: 'cs_bloom_prefilter' },
+    });
+
     this.blDnBgl = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
       ],
     });
     this.blDnPipe = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.blDnBgl] }),
-      compute: { module: device.createShaderModule({ code: POST_BLOOM_WGSL }), entryPoint: 'cs_bloom_down' },
+      compute: { module: device.createShaderModule({ code: POST_BLOOM_DOWN_WGSL }), entryPoint: 'cs_bloom_down' },
     });
 
     this.blUpBgl = device.createBindGroupLayout({
@@ -522,9 +557,8 @@ export class PostFX {
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
         { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
-        { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
-        { binding: 4, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-        { binding: 5, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+        { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
       ],
     });
     this.blUpPipe = device.createComputePipeline({
@@ -532,7 +566,7 @@ export class PostFX {
       compute: { module: device.createShaderModule({ code: POST_BLOOM_UP_WGSL }), entryPoint: 'cs_bloom_up' },
     });
 
-    // 4. Composite render pipeline (writes display-ready sRGB into Gelatin's rt.hv -> swapchain blit)
+    // 4. Composite render pipeline (writes display-ready sRGB directly to swapchain!)
     this.compBgl = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
@@ -552,9 +586,14 @@ export class PostFX {
     });
 
     this.hdrWork = null;
-    this.bloomTexs = [];
-    this.bloomOut = null;
-    this._bViews = [];
+    this.bloomDown = [];
+    this.bloomUp = [];
+    this._bloomDownViews = [];
+    this._bloomUpViews = [];
+    this._bloomStepBufs = [];
+    this._bloomDownSteps = [];
+    this._bloomUpSteps = [];
+    this._bloomSizes = [];
     this._uwBg = null;
     this._uwKey = [null, null, null];
     this._srcCache = new WeakMap();
@@ -575,15 +614,13 @@ export class PostFX {
             { binding: 3, resource: { buffer: this.expStateBuf } },
           ],
         }),
-        blDnBg: this.device.createBindGroup({
-          layout: this.blDnBgl,
+        blPreBg: this.device.createBindGroup({
+          layout: this.blPreBgl,
           entries: [
-            { binding: 0, resource: { buffer: this.bloomUniBuf } },
+            { binding: 0, resource: { buffer: this.bloomPreBuf } },
             { binding: 1, resource: srcView },
             { binding: 2, resource: this._samplers.linClamp },
-            { binding: 3, resource: this._bViews[0] },
-            { binding: 4, resource: this._bViews[1] },
-            { binding: 5, resource: this._bViews[2] },
+            { binding: 3, resource: this._bloomDownViews[0] },
           ],
         }),
         compBg: this.device.createBindGroup({
@@ -591,7 +628,7 @@ export class PostFX {
           entries: [
             { binding: 0, resource: { buffer: this.compUniBuf } },
             { binding: 1, resource: srcView },
-            { binding: 2, resource: this.bloomOutView },
+            { binding: 2, resource: this._bloomUpViews[0] },
             { binding: 3, resource: this._samplers.linClamp },
             { binding: 4, resource: { buffer: this.expStateBuf } },
           ],
@@ -610,45 +647,83 @@ export class PostFX {
     this._snap = true;
 
     this.hdrWork?.destroy();
-    for (const t of this.bloomTexs) t.destroy();
-    this.bloomOut?.destroy();
-    this.bloomTexs.length = 0;
+    for (const t of this.bloomDown) t.destroy();
+    for (const t of this.bloomUp) t.destroy();
+    for (const b of this._bloomStepBufs) b.destroy();
+    this.bloomDown.length = 0;
+    this.bloomUp.length = 0;
+    this._bloomStepBufs.length = 0;
+    this._bloomDownSteps.length = 0;
+    this._bloomUpSteps.length = 0;
 
     const USAGE = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;
     this.hdrWork = this.device.createTexture({ size: [W, H, 1], format: 'rgba16float', usage: USAGE, label: 'uw-post-hdr' });
     this.hdrWorkView = this.hdrWork.createView();
 
-    const sizes = [
-      [Math.max(1, W >> 1), Math.max(1, H >> 1)],
-      [Math.max(1, W >> 2), Math.max(1, H >> 2)],
-      [Math.max(1, W >> 3), Math.max(1, H >> 3)],
-    ];
-    this._bloomSizes = sizes;
-    for (let i = 0; i < 3; i++) {
-      this.bloomTexs.push(this.device.createTexture({ size: [...sizes[i], 1], format: 'rgba16float', usage: USAGE, label: `uw-bloom-${i}` }));
+    const sizes = [];
+    let bw = W, bh = H;
+    for (let i = 0; i < BLOOM_LEVELS; i++) {
+      bw = Math.max(1, bw >> 1);
+      bh = Math.max(1, bh >> 1);
+      sizes.push([bw, bh]);
+      this.bloomDown.push(this.device.createTexture({ size: [bw, bh, 1], format: 'rgba16float', usage: USAGE, label: `uw-bloom-dn-${i}` }));
+      if (i < BLOOM_LEVELS - 1) {
+        this.bloomUp.push(this.device.createTexture({ size: [bw, bh, 1], format: 'rgba16float', usage: USAGE, label: `uw-bloom-up-${i}` }));
+      }
     }
-    this.bloomOut = this.device.createTexture({ size: [...sizes[1], 1], format: 'rgba16float', usage: USAGE, label: 'uw-bloom-out' });
-    const bViews = this.bloomTexs.map((t) => t.createView());
-    this._bViews = bViews;
-    this.bloomOutView = this.bloomOut.createView();
+    this._bloomSizes = sizes;
+    this._bloomDownViews = this.bloomDown.map((t) => t.createView());
+    this._bloomUpViews = this.bloomUp.map((t) => t.createView());
 
-    this.blUpBg = this.device.createBindGroup({
-      layout: this.blUpBgl,
-      entries: [
-        { binding: 0, resource: { buffer: this.bloomUniBuf } },
-        { binding: 1, resource: bViews[0] },
-        { binding: 2, resource: bViews[1] },
-        { binding: 3, resource: bViews[2] },
-        { binding: 4, resource: this._samplers.linClamp },
-        { binding: 5, resource: this.bloomOutView },
-      ],
-    });
+    const mkStepBuf = (tx, ty) => {
+      const buf = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      this.device.queue.writeBuffer(buf, 0, new Float32Array([tx, ty, 0, 0]));
+      this._bloomStepBufs.push(buf);
+      return buf;
+    };
+
+    // Downsample chain: level 0 -> 1 -> 2 -> 3 -> 4 -> 5
+    for (let i = 1; i < BLOOM_LEVELS; i++) {
+      const [sw, sh] = sizes[i - 1];
+      const [dw, dh] = sizes[i];
+      const buf = mkStepBuf(1 / sw, 1 / sh);
+      const bg = this.device.createBindGroup({
+        layout: this.blDnBgl,
+        entries: [
+          { binding: 0, resource: { buffer: buf } },
+          { binding: 1, resource: this._bloomDownViews[i - 1] },
+          { binding: 2, resource: this._samplers.linClamp },
+          { binding: 3, resource: this._bloomDownViews[i] },
+        ],
+      });
+      this._bloomDownSteps.push({ bg, wx: Math.ceil(dw / 8), wy: Math.ceil(dh / 8) });
+    }
+
+    // Additive tent upsample chain: 5+4 -> U4, U4+3 -> U3, U3+2 -> U2, U2+1 -> U1, U1+0 -> U0
+    for (let i = BLOOM_LEVELS - 2; i >= 0; i--) {
+      const [cw, ch] = sizes[i + 1];
+      const [dw, dh] = sizes[i];
+      const buf = mkStepBuf(1 / cw, 1 / ch);
+      const coarseView = i === BLOOM_LEVELS - 2 ? this._bloomDownViews[i + 1] : this._bloomUpViews[i + 1];
+      const bg = this.device.createBindGroup({
+        layout: this.blUpBgl,
+        entries: [
+          { binding: 0, resource: { buffer: buf } },
+          { binding: 1, resource: coarseView },
+          { binding: 2, resource: this._bloomDownViews[i] },
+          { binding: 3, resource: this._samplers.linClamp },
+          { binding: 4, resource: this._bloomUpViews[i] },
+        ],
+      });
+      this._bloomUpSteps.push({ bg, wx: Math.ceil(dw / 8), wy: Math.ceil(dh / 8) });
+    }
+
     this._srcCache = new WeakMap();
     this._activeSrcGroup = this._getSrcGroup(this.hdrWorkView);
     this._uwBg = null;
   }
 
-  /** Encode ALL post-process compute work (underwater + auto-exposure + 2-dispatch bloom) in 1 compute pass! */
+  /** Encode ALL post-process compute work (underwater + 128x128 auto-exposure + 6-level CoD AW bloom) in 1 compute pass! */
   encodeCompute(encoder, hdrColorView, resolvedDepthView, dt, nearSurface, fullSubmerged) {
     if (!hdrColorView || !resolvedDepthView) return;
     const p = this.params;
@@ -676,17 +751,13 @@ export class PostFX {
       this._snap = true;
     }
 
-    // Update bloom uniforms
+    // Update bloom prefilter uniforms
     if (p.bloomStrength > 0) {
       const th = p.bloomThreshold, knee = Math.max(th * 0.5, 1e-4);
-      const bf = this._bloomF32, sz = this._bloomSizes;
-      bf[0] = 1 / this.width; bf[1] = 1 / this.height;
-      bf[2] = 1 / sz[0][0];   bf[3] = 1 / sz[0][1];
-      bf[4] = 1 / sz[1][0];   bf[5] = 1 / sz[1][1];
-      bf[6] = 1 / sz[2][0];   bf[7] = 1 / sz[2][1];
-      bf[8] = th - knee; bf[9] = 2 * knee; bf[10] = 0.25 / knee; bf[11] = th;
-      bf[12] = p.bloomClamp; bf[13] = 0; bf[14] = 0; bf[15] = 0;
-      this.device.queue.writeBuffer(this.bloomUniBuf, 0, bf);
+      const bf = this._bloomPreF32;
+      bf[0] = 1 / this.width; bf[1] = 1 / this.height; bf[2] = p.bloomClamp; bf[3] = 0;
+      bf[4] = th - knee; bf[5] = 2 * knee; bf[6] = 0.25 / knee; bf[7] = th;
+      this.device.queue.writeBuffer(this.bloomPreBuf, 0, bf);
     }
 
     // Update composite uniforms
@@ -728,22 +799,32 @@ export class PostFX {
       pass.setBindGroup(0, this._uwBg);
       pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8), 1);
     }
-    // 2. Auto-exposure single-workgroup metering + temporal adaptation
+    // 2. Auto-exposure single-workgroup 128x128 metering + temporal adaptation
     if (p.autoExposure) {
       pass.setPipeline(this.expPipe);
       pass.setBindGroup(0, srcGroup.expBg);
       pass.dispatchWorkgroups(1, 1, 1);
     }
-    // 3. 2-dispatch Compute Bloom (downsample to half/quarter/eighth, tent upsample to quarter-res -> 4x faster upsample!)
+    // 3. Exact 6-level CoD AW 13-tap Karis downsample + 5x 9-tap additive tent upsample (1 compute pass!)
     if (p.bloomStrength > 0) {
       const s0 = this._bloomSizes[0];
-      const s1 = this._bloomSizes[1];
+      pass.setPipeline(this.blPrePipe);
+      pass.setBindGroup(0, srcGroup.blPreBg);
+      pass.dispatchWorkgroups(Math.ceil(s0[0] / 8), Math.ceil(s0[1] / 8), 1);
+
       pass.setPipeline(this.blDnPipe);
-      pass.setBindGroup(0, srcGroup.blDnBg);
-      pass.dispatchWorkgroups(Math.ceil(s0[0] / 16), Math.ceil(s0[1] / 16), 1);
+      for (let i = 0; i < this._bloomDownSteps.length; i++) {
+        const st = this._bloomDownSteps[i];
+        pass.setBindGroup(0, st.bg);
+        pass.dispatchWorkgroups(st.wx, st.wy, 1);
+      }
+
       pass.setPipeline(this.blUpPipe);
-      pass.setBindGroup(0, this.blUpBg);
-      pass.dispatchWorkgroups(Math.ceil(s1[0] / 8), Math.ceil(s1[1] / 8), 1);
+      for (let i = 0; i < this._bloomUpSteps.length; i++) {
+        const st = this._bloomUpSteps[i];
+        pass.setBindGroup(0, st.bg);
+        pass.dispatchWorkgroups(st.wx, st.wy, 1);
+      }
     }
     pass.end();
   }
@@ -758,11 +839,12 @@ export class PostFX {
 
   dispose() {
     this.hdrWork?.destroy();
-    for (const t of this.bloomTexs) t.destroy();
-    this.bloomOut?.destroy();
+    for (const t of this.bloomDown) t.destroy();
+    for (const t of this.bloomUp) t.destroy();
+    for (const b of this._bloomStepBufs) b.destroy();
     this.expStateBuf.destroy();
     this.expUniBuf.destroy();
-    this.bloomUniBuf.destroy();
+    this.bloomPreBuf.destroy();
     this.compUniBuf.destroy();
   }
 }

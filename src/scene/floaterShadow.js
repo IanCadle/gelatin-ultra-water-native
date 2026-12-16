@@ -28,7 +28,7 @@ export class ShadowMaps {
   }
 
   /** Re-render static sun shadow map (terrain + rocks) when sun direction changes. */
-  encodeSunShadow(encoder, sunDir, drawStaticShadow) {
+  encodeSunShadow(encoder, sunDir, drawStaticShadow, timer = null) {
     const eye = [sunDir[0] * 2000, sunDir[1] * 2000, sunDir[2] * 2000];
     const up = Math.abs(sunDir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
     mat4.lookAt(eye, [0, 0, 0], up, this._view);
@@ -37,6 +37,7 @@ export class ShadowMaps {
     this.device.queue.writeBuffer(this.sunCamBuf, 0, this.sunMatrix);
 
     const pass = encoder.beginRenderPass({
+      timestampWrites: timer?.writes('sunShadow'),
       colorAttachments: [],
       depthStencilAttachment: {
         view: this.sunDepthView,
@@ -50,11 +51,12 @@ export class ShadowMaps {
   }
 
   /** Update tight-fit dynamic floater shadow map ONLY when floaters exist & sun is up. */
-  encodeFloaterShadow(encoder, bodies, sunDir, drawFloatersShadow) {
+  encodeFloaterShadow(encoder, bodies, sunDir, drawFloatersShadow, timer = null) {
     if (!this._floatCleared && (!bodies.length || sunDir[1] <= 0.01)) {
       this._floatCleared = true;
       this.floatBias = 0;
       const pass = encoder.beginRenderPass({
+        timestampWrites: timer?.writes('floaterShadow'),
         colorAttachments: [],
         depthStencilAttachment: {
           view: this.floatDepthView,
@@ -89,6 +91,7 @@ export class ShadowMaps {
     this._floatCleared = true;
 
     const pass = encoder.beginRenderPass({
+      timestampWrites: timer?.writes('floaterShadow'),
       colorAttachments: [],
       depthStencilAttachment: {
         view: this.floatDepthView,

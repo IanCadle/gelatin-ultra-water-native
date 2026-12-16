@@ -219,7 +219,7 @@ export class WaveCaustics {
   }
 
   /** Encode 2 tiny 4x MSAA additive render passes (near 512^2 + deep 256^2); skipped when seabed isn't visible! */
-  encodeRender(encoder, sunDir, needed = true) {
+  encodeRender(encoder, sunDir, needed = true, timer = null) {
     if (!needed) {
       this._needsMipgen = false;
       return;
@@ -250,6 +250,7 @@ export class WaveCaustics {
     for (let ti = 0; ti < this.targets.length; ti++) {
       const t = this.targets[ti];
       const pass = encoder.beginRenderPass({
+        timestampWrites: timer?.writes('caustics'),
         colorAttachments: [{
           view: t.msaaView,
           resolveTarget: t.mip0View,

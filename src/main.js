@@ -69,6 +69,7 @@ const emptyScene = {
 const viewer = await mountViewer(document.body, emptyScene, {
   preferredBackend: 'webgpu',
   strictBackend: true,
+  timestampQueries: !args.has('noGpuTimer'),
   quality: mobile ? 'mobile' : 'high',
   msaa: quality.msaa,
   ssao: false,
@@ -163,7 +164,7 @@ const post = new PostFX(device, sharedBuf, sky, underwater, samplers, renderer.s
 post.params.bloomStrength = mobile ? 0 : 0.05;
 post.params.bloomThreshold = 1.5;
 
-const timer = new GpuTimer();
+const timer = new GpuTimer(device);
 
 // --- Frame state & WaterShared uniform packer ---------------------------------------
 let elapsed = 0;
@@ -280,7 +281,7 @@ function registerFrameGraphPasses(msaaCount) {
     stage: 'preShadow',
     execute(encoder, ctx) {
       syncTargetSizes(ctx.width, ctx.height);
-      const cp = encoder.beginComputePass();
+      const cp = encoder.beginComputePass({ timestampWrites: timer.writes('ocean') });
       ocean.encode(cp, frameDt);
       query.encodeDispatch(cp);
       cp.end();
@@ -294,17 +295,17 @@ function registerFrameGraphPasses(msaaCount) {
     stage: 'preOpaque',
     execute(encoder) {
       if (sunDirty) {
-        sky.update(encoder);
-        shadows.encodeSunShadow(encoder, sky.sunDir, (pass) => terrain.drawStaticShadow(pass));
+        sky.update(encoder, timer);
+        shadows.encodeSunShadow(encoder, sky.sunDir, (pass) => terrain.drawStaticShadow(pass), timer);
         sunDirty = false;
       }
-      shadows.encodeFloaterShadow(encoder, floaters.bodies, sky.sunDir, (pass) => terrain.drawFloatersShadow(pass));
+      shadows.encodeFloaterShadow(encoder, floaters.bodies, sky.sunDir, (pass) => terrain.drawFloatersShadow(pass), timer);
 
       // Check whether island seabed is in main frustum (skips Caustics completely on Open ocean & Golden hour!)
       extractFrustumPlanesRZ(_activeCam.viewProjReversedZ, _mainPlanes);
       const wa = terrain.worldAabb;
       const needCaustics = frameNearSurface || aabbInFrustum(_mainPlanes, wa[0], wa[1], wa[2], wa[3], wa[4], wa[5]);
-      caustics.encodeRender(encoder, sky.sunDir, needCaustics);
+      caustics.encodeRender(encoder, sky.sunDir, needCaustics, timer);
 
       // Compute above-water AABB (island + rocks + active floaters) to frustum-cull PlanarReflection!
       _reflAabb.set(terrain.aboveAabb);
@@ -319,12 +320,12 @@ function registerFrameGraphPasses(msaaCount) {
       }
       reflection.encodeRender(encoder, _activeCam, quality.reflections && !frameSubmerged, (pass, reflCamBuf, reflVP) => {
         terrain.drawReflection(pass, reflCamBuf, reflVP);
-      }, _reflAabb);
+      }, _reflAabb, timer);
       // Re-upload shared uniforms after shadows/reflection updated matrices (guaranteed visible before opaque/water passes)
       packSharedUniforms(_activeCam);
       // 1 shared compute pass for caustics + planar reflection mipmaps
       if (caustics._needsMipgen || reflection._needsMips) {
-        const cp = encoder.beginComputePass();
+        const cp = encoder.beginComputePass({ timestampWrites: timer.writes('mips') });
         caustics.encodeMips(cp);
         reflection.encodeMips(cp);
         cp.end();
@@ -378,7 +379,7 @@ function registerFrameGraphPasses(msaaCount) {
     stage: 'postProcess',
     needsDepth: true,
     execute(encoder, ctx) {
-      post.encodeCompute(encoder, ctx.hdrColorView, ctx.resolvedDepthView, frameDt, frameNearSurface, frameFullSubmerged);
+      post.encodeCompute(encoder, ctx.hdrColorView, ctx.resolvedDepthView, frameDt, frameNearSurface, frameFullSubmerged, timer);
     },
   });
 
@@ -389,6 +390,7 @@ function registerFrameGraphPasses(msaaCount) {
     execute(encoder) {
       const swapView = renderer.context.getCurrentTexture().createView();
       const pass = encoder.beginRenderPass({
+        timestampWrites: timer.writes('composite'),
         colorAttachments: [{
           view: swapView,
           clearValue: { r: 0, g: 0, b: 0, a: 1 },
@@ -398,6 +400,7 @@ function registerFrameGraphPasses(msaaCount) {
       });
       post.drawComposite(pass);
       pass.end();
+      timer.resolve(encoder);
     },
   });
 }
@@ -730,28 +733,37 @@ function renderFrame(dt) {
   timer.endFrame();
 }
 
-// --- Benchmark (timed strictly to WebGPU queue.onSubmittedWorkDone) -----------------
+// --- Rolling, GPU-fenced throughput and per-frame timing -----------------------------
 let benchmarking = false;
-async function runBenchmark(frames = 300) {
+function percentiles(s) {
+  return s ? [s.p50, s.p95, s.p99].map(v => v.toFixed(2)).join(' / ') : 'unavailable';
+}
+async function runBenchmark(count = 300) {
   if (benchmarking) return null;
   benchmarking = true;
-  timer.drain();
-  for (let i = 0; i < 20; i++) renderFrame(1 / 200);
-  await device.queue.onSubmittedWorkDone();
-  timer.drain();
-  timer.keep = true;
-  const t0 = performance.now();
-  for (let i = 0; i < frames; i++) renderFrame(1 / 200);
-  await device.queue.onSubmittedWorkDone();
-  const ms = (performance.now() - t0) / frames;
-  const passes = timer.drain();
-  timer.keep = false;
-  benchmarking = false;
-  const gpu = Object.values(passes).reduce((a, b) => a + b, 0);
-  bench = `benchmark ${ms.toFixed(2)} ms/frame = ${(1000 / ms).toFixed(0)} fps`
-    + Object.entries(passes).map(([k, v]) => `\n  ${k.padEnd(12)} ${v.toFixed(3)} ms`).join('');
-  console.log(`${curW}×${curH} ${bench}`);
-  return { ms, gpu, passes };
+  bench = '';
+  const view = ui.view, width = curW, height = curH, msaa = quality.msaa;
+  try {
+    const result = await timer.measure(() => {
+      renderFrame(1 / 200);
+      if (ui.view !== view || width !== curW || height !== curH || quality.msaa !== msaa)
+        throw new Error('View or resolution changed during benchmark');
+    }, count);
+    Object.assign(result, { view, width, height, msaa });
+    bench = `Throughput ${result.fps.toFixed(0)} fps (${result.ms.toFixed(2)} ms)\np50 / p95 / p99 (ms)`
+      + `\nGPU ${percentiles(result.gpuMs)}\nCPU ${percentiles(result.cpuMs)}`
+      + (result.missingGpuFrames ? `\nGPU samples ${result.gpuMs?.count ?? 0}/${count}` : '');
+    console.log(`${view} ${width}×${height} ${bench}`, result);
+    return result;
+  } catch (error) {
+    bench = 'Benchmark failed: ' + error.message;
+    throw error;
+  } finally {
+    benchmarking = false;
+    last = lastHud = performance.now();
+    frames = 0;
+    hud.textContent = bench;
+  }
 }
 window.runBenchmark = runBenchmark;
 window.app = {
@@ -816,10 +828,15 @@ benchButton.onclick = async () => {
   if (benchButton.disabled) return;
   benchButton.disabled = true;
   benchButton.textContent = 'Benchmarking…';
-  await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
-  await runBenchmark();
-  benchButton.disabled = false;
-  benchButton.textContent = 'Run benchmark';
+  try {
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+    await runBenchmark();
+  } catch (error) {
+    console.error(error);
+  } finally {
+    benchButton.disabled = false;
+    benchButton.textContent = 'Run benchmark';
+  }
 };
 
 function updateHud(now) {

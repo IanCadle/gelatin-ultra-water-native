@@ -123,7 +123,7 @@ export class PlanarReflection {
   }
 
   /** Compute reflected camera matrices + encode linear-HDR reflection pass (skips pass + mips if world AABB is outside reflected frustum!). */
-  encodeRender(encoder, camState, enabled, drawCallback, worldAabb = null) {
+  encodeRender(encoder, camState, enabled, drawCallback, worldAabb = null, timer = null) {
     if (!enabled || !this.colorTex || camState.eye[1] <= 0.02) {
       this.active = false;
       this.activeView = this.emptyView;
@@ -178,6 +178,7 @@ export class PlanarReflection {
     this.device.queue.writeBuffer(this.camBuf, 0, cf);
 
     const pass = encoder.beginRenderPass({
+      timestampWrites: timer?.writes('reflection'),
       colorAttachments: [{
         view: this.mip0View,
         clearValue: { r: 0, g: 0, b: 0, a: 0 },

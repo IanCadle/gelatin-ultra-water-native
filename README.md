@@ -18,6 +18,15 @@ node --test test/water-parity.test.mjs  # CPU numerical & mock-WebGPU BGL parity
 
 Open the printed localhost URL. Orbit with mouse or touch, switch shots from the `camera` dropdown (`Lagoon`, `Golden hour`, `Breakers`, `Surf rock`, `Open ocean`, `Aerial`, `Flotsam`, `Underwater`), or run the GPU-fenced benchmark via the HUD `Run benchmark` button or `window.runBenchmark(150)`.
 
+## Frame timing
+
+Use the HUD or `await window.runBenchmark(300)`. The simulation advances at 5 ms per frame, with 30 warmup frames and up to three submissions in flight. Results include the measured dimensions, view, MSAA, per-frame samples and nearest-rank percentiles in milliseconds.
+
+- `ms` and `fps` measure completed, uncapped throughput including profiling overhead. These differ from display refresh and from the historical batch measurements below.
+- `gpuMs` reports the GPU span from the start of the ocean compute pass through the end of the swapchain composite. This includes engine opaque, depth and transparent work. `gpuPasses` times the custom passes separately when present. Caustic slices are summed per frame. `gpu` and `passes` are the corresponding means.
+- `cpuMs` and `cpuPasses` report JavaScript timing. `submitIntervalMs` includes queue backpressure. No CPU value substitutes for a GPU measurement. Check `missingGpuFrames` and `readError` before using GPU percentiles.
+- Gelatin must support the `timestampQueries` viewer option. When timestamps are unavailable, `gpu` and `gpuMs` are null. Use `?noGpuTimer` to skip the feature request. The water query sets and readback buffers exist only during a benchmark. The engine may run its own profiler whenever timestamps are enabled.
+
 ## Architecture & Native Pass Collapse
 
 | Subsystem | Upstream Three.js (WebGL2) | Native `@gelatin/engine` (WebGPU) |

@@ -1,5 +1,5 @@
 // Native WebGPU drifting underwater marine snow particulate (6000 camera-wrapping particles):
-// Rendered as crisp 1..6 px screen-space quads (WebGPU point-list is 1 px only).
+// Rendered as 1..4 px discs inside screen-space triangles.
 // Encodes distance in alpha (0.0001..0.5) so UnderwaterPass fogs each speck at its exact distance.
 import { WATER_UNIFORMS_WGSL } from './waterWgsl.js';
 
@@ -45,19 +45,26 @@ fn vs_snow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return SnowOut(vec4f(2.0, 2.0, 2.0, 1.0), vec2f(0.0), vec3f(0.0), 1.0);
   }
   let clip0 = u_w.projMat * viewP;
-  let pxSize = clamp((0.004 + 0.01 * fract(aSeed.x * 91.7)) * u_w.sprayParams.w / max(-viewP.z, 0.1), 1.0, 6.0);
+  let pxSize = clamp((0.004 + 0.01 * fract(aSeed.x * 91.7)) * u_w.sprayParams.w / -viewP.z, 1.0, 4.0);
   let corner = quadCorner(vi);
   let ndcOffset = corner * (pxSize / max(u_w.resolutionNearFar.xy, vec2f(1.0)));
   let clip = vec4f(clip0.xy + ndcOffset * clip0.w, clip0.z, clip0.w);
-  let col = u_w.scatterGlint.xyz * (u_w.sunColorFloatBias.xyz * max(u_w.sunDirBias.y, 0.0) + vec3f(1.0)) * 4.0 * (0.4 + fract(aSeed.y * 37.1));
+  // Suspended grains reflect a broader spectrum than the water itself.
+  // Filter the incident light by depth. The pass after this one handles
+  // the separate path from the grain to the camera.
+  let tint = mix(u_w.scatterGlint.xyz, vec3f(u_w.scatterGlint.y), .78);
+  let light = u_w.sunColorFloatBias.xyz * max(u_w.sunDirBias.y, 0.0) + vec3f(1.0);
+  let col = tint * light * exp(u_w.absorptionSkyLod.xyz * p.y) * 4.0 * (0.4 + fract(aSeed.y * 37.1));
   return SnowOut(clip, corner, col, length(viewP.xyz));
 }
 
 @fragment
 fn fs_snow(i: SnowOut) -> @location(0) vec4f {
-  if (length(i.uv) > 1.0) { discard; }
+  let r2 = dot(i.uv, i.uv);
+  if (r2 > 1.0) { discard; }
+  // Slightly brighter centre with unit mean energy over the disc.
   // Alpha in (0.0001..0.5) signals underwater marine snow with exact distance encoded as a * 100.0
-  return vec4f(i.col, clamp(i.dist * 0.01, 0.0001, 0.5));
+  return vec4f(i.col * (1.28 - .56 * r2), clamp(i.dist * 0.01, 0.0001, 0.5));
 }
 `;
 

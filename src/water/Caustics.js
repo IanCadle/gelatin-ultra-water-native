@@ -2,6 +2,7 @@
 // 4x MSAA additive splat onto rgba16float targets (storeOp: 'discard' on transient MSAA) +
 // shared compute mipmap generation. Near: 512^2 (1.5 m in R), Deep: 256^2 (4 m in R, 10 m in G).
 import { N, CASCADE_LENGTHS } from './OceanSim.js';
+import { BOTH } from '../scene/waterVisibility.js';
 
 const L = CASCADE_LENGTHS[2]; // 12 m
 const ETA = 1 / 1.33;
@@ -12,7 +13,7 @@ const TARGETS = [
   { res: 256 },
 ];
 
-const SLICES = [
+export const CAUSTIC_SLICES = [
   { depth: 1.5, target: 0, channel: 0, cells: 128, margin: 6 },
   { depth: 4.0, target: 1, channel: 0, cells: 64, margin: 7 },
   { depth: 10.0, target: 1, channel: 1, cells: 32, margin: 8 },
@@ -35,22 +36,21 @@ struct CausticOut {
   @location(0) oldPos: vec2f,
 };
 
-fn slopeBSpline(uv: vec2f, lod: f32) -> vec2f {
-  let dim = textureDimensions(slopeArray, u32(lod));
-  let size = vec2f(f32(dim.x), f32(dim.y));
-  let st = uv * size - 0.5;
-  let i = floor(st);
-  let f = st - i;
-  let f2 = f * f;
-  let f3 = f2 * f;
+fn slopeBSpline(i: vec2f, cells: f32, lod: f32) -> vec2f {
+  // The selected slope mip is exactly cells wide. Every vertex lies on a
+  // texel centre, including the repeated margins. Fold the cubic weights
+  // at compile time while keeping the original f32 order of operations.
+  const f = vec2f(0.0);
+  const f2 = f * f;
+  const f3 = f2 * f;
   let w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
   let w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
   let w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
   let w3 = f3 / 6.0;
   let g0 = w0 + w1;
   let g1 = w2 + w3;
-  let h0 = (i - 0.5 + w1 / g0) / size;
-  let h1 = (i + 1.5 + w3 / g1) / size;
+  let h0 = (i - 0.5 + w1 / g0) / cells;
+  let h1 = (i + 1.5 + w3 / g1) / cells;
   return g0.y * (
     g0.x * textureSampleLevel(slopeArray, linRepSmp, h0, 2, lod).xy +
     g1.x * textureSampleLevel(slopeArray, linRepSmp, vec2f(h1.x, h0.y), 2, lod).xy
@@ -68,8 +68,9 @@ fn vs_caustics(@location(0) pos: vec2f) -> CausticOut {
   let res = u_c.gridInfo.w;
   let sun = u_c.sunDir.xyz;
 
-  let t = (pos + 0.5 * cells + 0.5) / cells;
-  let s = slopeBSpline(t, lod);
+  let i = pos + 0.5 * cells;
+  let t = (i + 0.5) / cells;
+  let s = slopeBSpline(i, cells, lod);
   let r = refract(-sun, normalize(vec3f(-s.x, 1.0, -s.y)), ${ETA.toPrecision(9)});
   var d = (r.xz / max(-r.y, 0.05) - u_c.flatOff.xy) * u_c.sunDir.w;
   d = clamp(d, vec2f(-margin), vec2f(margin));
@@ -87,7 +88,12 @@ fn fs_caustics(i: CausticOut) -> @location(0) vec4f {
 }
 `;
 
-function buildPlaneGrid2D(span) {
+export function buildCausticGrid({ cells, margin }) {
+  const lod = Math.log2(N / cells);
+  if (!Number.isInteger(cells) || !Number.isInteger(lod) || lod < 0 || !Number.isInteger(margin) || margin < 0) {
+    throw new RangeError('Caustic grid must align with an ocean slope mip');
+  }
+  const span = cells + 2 * margin;
   const cols = span + 1;
   const verts = new Float32Array(cols * cols * 2);
   let p = 0;
@@ -99,18 +105,20 @@ function buildPlaneGrid2D(span) {
   }
   const indices = new Uint32Array(span * span * 6);
   let k = 0;
-  for (let y = 0; y < span; y++) {
-    for (let x = 0; x < span; x++) {
-      const a = y * cols + x;
-      const b = a + 1;
-      const c = a + cols;
-      const d = c + 1;
-      // Split along (a <-> d) matching upstream PlaneGeometry diagonal so folded caustic cusps align 1:1!
-      indices[k++] = c; indices[k++] = a; indices[k++] = d;
-      indices[k++] = a; indices[k++] = b; indices[k++] = d;
+  // Keep shared vertices close enough to reuse the four filtered taps.
+  const tile = 8;
+  for (let row = 0; row < span; row += tile) {
+    for (let col = 0; col < span; col += tile) {
+      const yEnd = Math.min(row + tile, span), xEnd = Math.min(col + tile, span);
+      for (let y = row; y < yEnd; y++) for (let x = col; x < xEnd; x++) {
+        const a = y * cols + x, b = a + 1, c = a + cols, d = c + 1;
+        // The diagonal determines where the folded caustic cusps meet.
+        indices[k++] = c; indices[k++] = a; indices[k++] = d;
+        indices[k++] = a; indices[k++] = b; indices[k++] = d;
+      }
     }
   }
-  return { verts, indices };
+  return { verts, indices, lod };
 }
 
 export class WaveCaustics {
@@ -180,15 +188,14 @@ export class WaveCaustics {
       };
     });
 
-    this.slices = SLICES.map((s) => {
-      const { verts, indices } = buildPlaneGrid2D(s.cells + 2 * s.margin);
+    this.slices = CAUSTIC_SLICES.map((s) => {
+      const { verts, indices, lod } = buildCausticGrid(s);
       const vb = device.createBuffer({ size: verts.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(vb, 0, verts);
       const ib = device.createBuffer({ size: indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(ib, 0, indices);
       const uBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       const uF32 = new Float32Array(16);
-      const lod = Math.max(0, Math.log2(N / s.cells));
       uF32[4] = s.cells;
       uF32[5] = lod;
       uF32[6] = (s.margin - 1) / s.cells;
@@ -211,30 +218,26 @@ export class WaveCaustics {
 
     // Seed initial flat 1.0 state
     const enc = device.createCommandEncoder();
-    this.encodeRender(enc, [0, -1, 0], true);
+    this.encodeRender(enc, [0, -1, 0], BOTH);
     const cp = enc.beginComputePass();
     this.encodeMips(cp);
     cp.end();
     device.queue.submit([enc.finish()]);
   }
 
-  /** Encode 2 tiny 4x MSAA additive render passes (near 512^2 + deep 256^2); skipped when seabed isn't visible! */
-  encodeRender(encoder, sunDir, needed = true, timer = null) {
-    if (!needed) {
-      this._needsMipgen = false;
-      return;
-    }
+  /** Draw only depth bands with visible receivers. Shafts use both. */
+  encodeRender(encoder, sunDir, mask = BOTH, timer = null) {
     const up = sunDir[1] > 0;
-    if (!up && this.flat) {
-      this._needsMipgen = false;
-      return;
-    }
+    // Clear both targets on sunset so a newly visible band also stays neutral.
+    if (!up) mask = this.flat ? 0 : BOTH;
+    this._needsMipgen = mask;
+    if (!mask) return;
     this.flat = !up;
-    this._needsMipgen = true;
 
-    const len = Math.hypot(sunDir[0], sunDir[1], sunDir[2]) || 1;
-    const sx = sunDir[0] / len, sy = sunDir[1] / len, sz = sunDir[2] / len;
-    if (up) {
+    if (up && (sunDir[0] !== this.lastX || sunDir[1] !== this.lastY || sunDir[2] !== this.lastZ)) {
+      this.lastX = sunDir[0]; this.lastY = sunDir[1]; this.lastZ = sunDir[2];
+      const len = Math.hypot(this.lastX, this.lastY, this.lastZ) || 1;
+      const sx = this.lastX / len, sy = this.lastY / len, sz = this.lastZ / len;
       const k = 1 - ETA * ETA * Math.max(0, 1 - sy * sy);
       const rfy = Math.max(Math.sqrt(Math.max(k, 0)), 0.05);
       const flatX = (-ETA * sx) / rfy;
@@ -248,6 +251,7 @@ export class WaveCaustics {
 
     const clearVal = up ? { r: 0, g: 0, b: 0, a: 1 } : { r: 1, g: 1, b: 1, a: 1 };
     for (let ti = 0; ti < this.targets.length; ti++) {
+      if (!(mask & (1 << ti))) continue;
       const t = this.targets[ti];
       const pass = encoder.beginRenderPass({
         timestampWrites: timer?.writes('caustics'),
@@ -276,8 +280,10 @@ export class WaveCaustics {
   /** Encode mipmap pyramid for both caustics targets inside the shared mipgen compute pass. */
   encodeMips(computePass) {
     if (!this._needsMipgen) return;
-    this._needsMipgen = false;
-    for (const t of this.targets) this.mipgen.encode(computePass, t.mipPlan);
+    for (let i = 0; i < this.targets.length; i++) {
+      if (this._needsMipgen & (1 << i)) this.mipgen.encode(computePass, this.targets[i].mipPlan);
+    }
+    this._needsMipgen = 0;
   }
 
   dispose() {

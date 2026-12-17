@@ -1,17 +1,31 @@
 {
-  "name": "gelatin-game-engine",
+  "name": "gelatin-ultra-water-native",
   "version": "1.0.0",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test test/*.test.mjs",
+    "preview:geometry": "node scripts/preview-geometry.mjs",
+    "preview:standalone": "node scripts/standalone.mjs",
+    "review": "node scripts/review-water.mjs",
+    "verify:gpu": "vite build && node scripts/verify-water.mjs",
+    "bench:gpu": "vite build && node scripts/verify-water.mjs --suite"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": [
+    "gelatin",
+    "webgpu",
+    "wgsl",
+    "water",
+    "ocean",
+    "procedural",
+    "3d"
+  ],
+  "author": "Ian Cadle",
   "license": "MIT",
-  "description": "Gelatin Game Engine",
+  "description": "100% procedural WebGPU ocean, volcanic coast, river, and waterfall showcase built on Gelatin (@gelatin/engine)",
   "dependencies": {
-    "@gelatin/engine": "file:../Gelatin",
+    "@gelatin/engine": "^1.7.3",
     "lil-gui": "^0.21.0"
   },
   "devDependencies": {

@@ -6,6 +6,7 @@ import { getFloaterTemplate } from './floaterMeshes.js';
 const RHO = 1025, G = 9.81;
 const SUBSTEP = 1 / 240;
 const MAX_BODIES = 28;
+const BED_MARGIN = 1;
 
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -60,6 +61,9 @@ class FloaterBody {
     this.quat = [0, 0, 0, 1];
     this.angVel = [0, 0, 0];
     this.radius = Math.hypot(sx, sy, sz) * 0.5;
+    // Bound the actual probes about the body origin, including any offset.
+    this.probeRadius = 1e-6 + Math.max(...desc.samples.map(p => Math.hypot(...p)));
+    this.bedX = this.bedZ = this.bedTop = Infinity;
     this.wet = false;
     const n = desc.samples.length;
     this.cellVolume = desc.volume / n;
@@ -103,11 +107,17 @@ export class Floaters {
     this.params = { drag: 1.6, angularDrag: 0.8, buoyancy: 1 };
     this.time = 0;
     this.impacts = [];
+    this.seed = 1;
     this.lastResultTime = undefined;
   }
 
-  add(kind, pos, yaw = Math.random() * Math.PI * 2) {
-    if (this.bodies.length >= MAX_BODIES) this.bodies.shift();
+  random() {
+    this.seed = (Math.imul(1664525, this.seed) + 1013904223) >>> 0;
+    return this.seed / 4294967296;
+  }
+
+  add(kind, pos, yaw = this.random() * Math.PI * 2) {
+    if (this.bodies.length >= MAX_BODIES) this.bodies.splice(this.bodies[0].pilot ? 1 : 0, 1);
     const b = new FloaterBody(getFloaterTemplate(kind));
     b.place(pos, yaw);
     this.bodies.push(b);
@@ -115,8 +125,12 @@ export class Floaters {
     return b;
   }
 
-  clear() {
+  clear(seed = 1592606784) {
     this.bodies.length = 0;
+    this.time = 0;
+    this.impacts.length = 0;
+    this.lastResultTime = undefined;
+    this.seed = seed;
     this.layout++;
   }
 
@@ -126,7 +140,7 @@ export class Floaters {
     const fx = forward[0] / fl, fz = forward[2] / fl;
     const sx = -fz, sz = fx;
     const at = (ahead, across) => [center[0] + fx * ahead + sx * across, 0.2, center[2] + fz * ahead + sz * across];
-    this.add('boat', at(22, -4), Math.atan2(fx, fz) + 1.2);
+    this.add('jetski', at(22, -4), Math.atan2(fx, fz) + 1.2);
     this.add('buoy', at(38, 9));
     [[12, 3], [16, -9], [27, 6], [31, -1], [19, 12]].forEach(([a, c]) => this.add('crate', at(a, c)));
     [[14, -2], [24, 14], [34, -8]].forEach(([a, c]) => this.add('barrel', at(a, c)));
@@ -154,7 +168,7 @@ export class Floaters {
         w[i * 4] = h;
         if (dtR > 1e-4 && !Number.isNaN(ld[i * 3])) {
           w[i * 4 + 1] = clamp((dx - ld[i * 3]) / dtR, -3, 3);
-          w[i * 4 + 2] = clamp((h - ld[i * 3 + 1]) / dtR, -0.8, 0.8);
+          w[i * 4 + 2] = clamp((h - ld[i * 3 + 1]) / dtR, -1.2, 1.2);
           w[i * 4 + 3] = clamp((dz - ld[i * 3 + 2]) / dtR, -3, 3);
         }
         ld[i * 3] = dx; ld[i * 3 + 1] = h; ld[i * 3 + 2] = dz;
@@ -163,11 +177,16 @@ export class Floaters {
   }
 
   step(dt) {
-    dt = Math.min(dt, 1 / 20);
+    // The render loop already bounds dt. Use its entire interval so a slow
+    // frame advances the craft, buoyancy, water and camera by the same time.
     this.time += dt;
     const steps = Math.max(1, Math.ceil(dt / SUBSTEP)), h = dt / steps;
-    for (let s = 0; s < steps; s++) for (const b of this.bodies) this._integrate(b, h);
-    for (const b of this.bodies) writeTransformMat4(b.pos, b.quat, b.matrix);
+    for (const b of this.bodies) {
+      if (b.pilot) b.pilot.advance(b, dt);
+      else for (let s = 0; s < steps; s++) this._integrate(b, h);
+      writeTransformMat4(b.pos, b.quat, b.matrix);
+      b.updateWorld();
+    }
   }
 
   _integrate(b, h) {
@@ -175,9 +194,24 @@ export class Floaters {
     let fx = 0, fy = -b.mass * G, fz = 0;
     let tx = 0, ty = 0, tz = 0;
     const cell = b.desc.cellHeight;
+    // Heave moves the displaced water. Scaling that damping by dry mass
+    // instead lets light floats build up large oscillations on successive crests.
+    const waterMass = RHO * b.cellVolume;
+    const lift = waterMass * G * P.buoyancy;
+    const heaveDrag = 5 * P.drag * waterMass;
+    const driftDrag = P.drag * b.cellMass;
     let wet = false;
     b.updateWorld();
 
+    // The static bed under an open-water hull cannot exert any force. Cache
+    // a conservative ceiling for a metre of horizontal drift and recheck
+    // vertical clearance every substep. In the shallows use the exact probes.
+    if (this.heightAt.upperBound &&
+        (Math.abs(b.pos[0] - b.bedX) > BED_MARGIN || Math.abs(b.pos[2] - b.bedZ) > BED_MARGIN)) {
+      b.bedX = b.pos[0]; b.bedZ = b.pos[2];
+      b.bedTop = this.heightAt.upperBound(b.bedX, b.bedZ, b.probeRadius + BED_MARGIN);
+    }
+    const nearBed = b.pos[1] - b.probeRadius <= b.bedTop;
     for (let i = 0; i < b.world.length; i++) {
       const p = b.world[i], w = b.water;
       const rx = p[0] - b.pos[0], ry = p[1] - b.pos[1], rz = p[2] - b.pos[2];
@@ -188,15 +222,16 @@ export class Floaters {
       const sub = clamp((w[i * 4] - p[1]) / cell + 0.5, 0, 1);
       if (sub > 0) {
         wet = true;
-        const k = P.drag * b.cellMass * sub;
+        const k = driftDrag * sub;
         const vx = -(vpx - w[i * 4 + 1]) * k;
-        const vy = RHO * G * b.cellVolume * sub * P.buoyancy - (vpy - w[i * 4 + 2]) * k * 1.5;
+        const vy = (lift - (vpy - w[i * 4 + 2]) * heaveDrag) * sub;
         const vz = -(vpz - w[i * 4 + 3]) * k;
         fx += vx; fy += vy; fz += vz;
         tx += ry * vz - rz * vy;
         ty += rz * vx - rx * vz;
         tz += rx * vy - ry * vx;
       }
+      if (!nearBed) continue;
       const pen = this.heightAt(p[0], p[2]) - p[1];
       if (pen > 0) {
         const kN = b.cellMass * 900;

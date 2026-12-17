@@ -1,7 +1,7 @@
 // Native WebGPU Fused PostFX + Underwater Composite (17 legacy passes -> 2 passes!):
 // Pass A (1 GPUComputePassEncoder, stage: 'postProcess'):
 //   1. Underwater lens + half-res god-rays + apply (when nearSurface, else direct HDR input)
-//   2. Single-dispatch 128x128 R2-jittered workgroup Auto-Exposure metering & temporal EMA adaptation
+//   2. Parallel 128x128 R2-jittered Auto-Exposure metering & temporal EMA adaptation
 //   3. Exact 6-level CoD AW 13-tap Karis-per-group downsample + 5x 9-tap additive tent upsample Bloom
 // Pass B (1 RenderPass, stage: 'postProcess'):
 //   Fused Exposure + Lens Droplets & Sliding Streaks + Bloom + Exact Ultra-Water Rec2020 AgX
@@ -53,17 +53,20 @@ fn cs_uw_apply(@builtin(global_invocation_id) gid: vec3u) {
   let src = textureLoad(srcHdr, vec2i(gid.xy), 0);
 
   // Fast pass-through copy when camera is well above water
-  if (u_w.underFlags.z < 0.5) {
+  if (u_w.underFlags.z < 0.5 || (u_w.camFwdSide.w < -0.5 && src.a >= 1.5)) {
     textureStore(dstHdr, vec2i(gid.xy), vec4f(src.rgb, 1.0));
     return;
   }
 
   let full = u_w.underFlags.x > 0.5;
-  var d = select(textureSampleLevel(lensTex, linClampSmp, uv0, 0.0).r, 10.0, full);
+  var d = u_w.underFlags.x;
+  if (!full) { d = textureSampleLevel(lensTex, linClampSmp, uv0, 0.0).r; }
   let under = isBack(src.a) > 0.5 || (isFront(src.a) < 0.5 && d > 0.0);
 
   var meniscus = 1.0;
-  if (!full) {
+  // Outside the transition or without a water-face tag, the weight below
+  // is exactly zero. Keep the same four taps wherever it can be nonzero.
+  if (!full && abs(d) < 0.35 && (src.a >= 1.5 || src.a < 0.0)) {
     let px = 2.0 / vec2f(dim);
     var fSum = 0.0;
     var bSum = 0.0;
@@ -90,7 +93,6 @@ fn cs_uw_apply(@builtin(global_invocation_id) gid: vec3u) {
   let pxI = clamp(vec2i(uv * vec2f(dim)), vec2i(0), vec2i(dim) - vec2i(1));
   var col = textureSampleLevel(srcHdr, linClampSmp, uv, 0.0).rgb;
   let tagA = textureLoad(srcHdr, pxI, 0).a;
-  let z = textureLoad(sceneDepthTex, pxI, 0);
 
   let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let vFar = u_w.invProjMat * vec4f(ndc, 0.0, 1.0);
@@ -102,10 +104,13 @@ fn cs_uw_apply(@builtin(global_invocation_id) gid: vec3u) {
     dist = -tagA;
   } else if (tagA > 0.0 && tagA < 0.55) {
     dist = tagA * 100.0;
-  } else if (z > 1e-6) {
-    let vHit = u_w.invProjMat * vec4f(ndc, z, 1.0);
-    let hp = vHit.xyz / max(abs(vHit.w), 1e-6) * select(1.0, -1.0, vHit.w < 0.0);
-    dist = length(hp);
+  } else {
+    let z = textureLoad(sceneDepthTex, pxI, 0);
+    if (z > 1e-6) {
+      let vHit = u_w.invProjMat * vec4f(ndc, z, 1.0);
+      let hp = vHit.xyz / max(abs(vHit.w), 1e-6) * select(1.0, -1.0, vHit.w < 0.0);
+      dist = length(hp);
+    }
   }
 
   let absorption = u_w.absorptionSkyLod.xyz;
@@ -122,7 +127,8 @@ fn cs_uw_apply(@builtin(global_invocation_id) gid: vec3u) {
 }
 `;
 
-// Single-dispatch 16x16 workgroup auto-exposure metering (8x8 taps/thread = exact 128x128 R2-jittered grid matching upstream!)
+// Give each 8x8 block of the 128x128 meter its own workgroup. The previous
+// single workgroup issued 64 distant HDR samples per lane on one core.
 export const POST_AUTO_EXPOSURE_WGSL = /* wgsl */`
 struct ExpUniforms {
   jitter: vec2f,
@@ -134,27 +140,37 @@ struct ExpUniforms {
 @group(0) @binding(0) var<uniform> u_exp: ExpUniforms;
 @group(0) @binding(1) var hdrTex: texture_2d<f32>;
 @group(0) @binding(2) var linSmp: sampler;
-@group(0) @binding(3) var<storage, read_write> expState: array<vec4f, 1>;
+struct ExpState {
+  current: vec4f, // The composite reads only these first 16 bytes.
+  blocks: array<f32, 256>,
+};
+@group(0) @binding(3) var<storage, read_write> expState: ExpState;
 
 var<workgroup> sums: array<f32, 256>;
 
-@compute @workgroup_size(16, 16, 1)
-fn cs_auto_exposure(
-  @builtin(local_invocation_id) lid: vec3u,
+@compute @workgroup_size(8, 8, 1)
+fn cs_meter(
+  @builtin(workgroup_id) block: vec3u,
+  @builtin(global_invocation_id) gid: vec3u,
   @builtin(local_invocation_index) lidx: u32
 ) {
-  // 16x16 threads x 8x8 sub-cells = exact 128x128 R2-jittered grid (16,384 samples matching upstream 32x32 x 4x4!)
-  var acc = 0.0;
-  for (var sy = 0u; sy < 8u; sy++) {
-    for (var sx = 0u; sx < 8u; sx++) {
-      let cell = vec2f(f32(lid.x * 8u + sx), f32(lid.y * 8u + sy));
-      let uv = vec2f((cell.x + u_exp.jitter.x) * (1.0 / 128.0), 1.0 - (cell.y + u_exp.jitter.y) * (1.0 / 128.0));
-      let c = max(textureSampleLevel(hdrTex, linSmp, uv, 0.0).rgb, vec3f(0.0));
-      let l = clamp(dot(c, vec3f(0.2126, 0.7152, 0.0722)), 1e-4, 64.0);
-      acc += log2(l);
-    }
+  let cell = vec2f(gid.xy);
+  let uv = vec2f((cell.x + u_exp.jitter.x) * (1.0 / 128.0), 1.0 - (cell.y + u_exp.jitter.y) * (1.0 / 128.0));
+  let c = max(textureSampleLevel(hdrTex, linSmp, uv, 0.0).rgb, vec3f(0.0));
+  let l = clamp(dot(c, vec3f(0.2126, 0.7152, 0.0722)), 1e-4, 64.0);
+  sums[lidx] = log2(l);
+  workgroupBarrier();
+  // Preserve the original row-major f32 addition order in each block.
+  if (lidx == 0u) {
+    var acc = 0.0;
+    for (var j = 0u; j < 64u; j++) { acc += sums[j]; }
+    expState.blocks[block.x + 16u * block.y] = acc * (1.0 / 64.0);
   }
-  sums[lidx] = acc * (1.0 / 64.0);
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn cs_auto_exposure(@builtin(local_invocation_index) lidx: u32) {
+  sums[lidx] = expState.blocks[lidx];
   workgroupBarrier();
 
   for (var stride = 128u; stride > 0u; stride >>= 1u) {
@@ -164,11 +180,11 @@ fn cs_auto_exposure(
 
   if (lidx == 0u) {
     let tgtLog = clamp(sums[0] * (1.0 / 256.0), u_exp.range.x, u_exp.range.y);
-    let prev = expState[0].x;
+    let prev = expState.current.x;
     let k = select(u_exp.kUpDown.y, u_exp.kUpDown.x, tgtLog > prev);
     var nextVal = select(prev + (tgtLog - prev) * k, tgtLog, k >= 1.0);
     if (!(nextVal >= -30.0 && nextVal <= 30.0)) { nextVal = tgtLog; }
-    expState[0] = vec4f(nextVal, 0.0, 0.0, 0.0);
+    expState.current = vec4f(nextVal, 0.0, 0.0, 0.0);
   }
 }
 `;
@@ -196,25 +212,8 @@ fn preTap(uv: vec2f) -> vec3f {
   return c * (max(u_bl.curve.z * q * q, l - u_bl.curve.w) / l);
 }
 
-@compute @workgroup_size(8, 8, 1)
-fn cs_bloom_prefilter(@builtin(global_invocation_id) gid: vec3u) {
-  let dim = textureDimensions(dstTex);
-  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
-  let uv = (vec2f(gid.xy) + 0.5) / vec2f(dim);
-  let t = u_bl.texelClamp.xy;
-  let a = preTap(uv + vec2f(-2.0,  2.0) * t);
-  let b = preTap(uv + vec2f( 0.0,  2.0) * t);
-  let c = preTap(uv + vec2f( 2.0,  2.0) * t);
-  let d = preTap(uv + vec2f(-2.0,  0.0) * t);
-  let e = preTap(uv);
-  let f = preTap(uv + vec2f( 2.0,  0.0) * t);
-  let g = preTap(uv + vec2f(-2.0, -2.0) * t);
-  let h = preTap(uv + vec2f( 0.0, -2.0) * t);
-  let k = preTap(uv + vec2f( 2.0, -2.0) * t);
-  let j = preTap(uv + vec2f(-1.0,  1.0) * t);
-  let m = preTap(uv + vec2f( 1.0,  1.0) * t);
-  let n = preTap(uv + vec2f(-1.0, -1.0) * t);
-  let o = preTap(uv + vec2f( 1.0, -1.0) * t);
+fn karis(a: vec3f, b: vec3f, c: vec3f, d: vec3f, e: vec3f, f: vec3f,
+         g: vec3f, h: vec3f, k: vec3f, j: vec3f, m: vec3f, n: vec3f, o: vec3f) -> vec4f {
   let g0 = (a + b + d + e) * 0.25;
   let g1 = (b + c + e + f) * 0.25;
   let g2 = (d + e + g + h) * 0.25;
@@ -226,7 +225,59 @@ fn cs_bloom_prefilter(@builtin(global_invocation_id) gid: vec3u) {
   let w3 = 0.125 / (1.0 + luma(g3));
   let w4 = 0.5   / (1.0 + luma(g4));
   let r = (g0 * w0 + g1 * w1 + g2 * w2 + g3 * w3 + g4 * w4) / (w0 + w1 + w2 + w3 + w4);
-  textureStore(dstTex, vec2i(gid.xy), vec4f(r, 1.0));
+  return vec4f(r, 1.0);
+}
+
+// Odd source dimensions do not have a 2:1 grid. Preserve the fractional
+// sample locations on resize rather than rounding the image to even sizes.
+@compute @workgroup_size(8, 8, 1)
+fn cs_bloom_prefilter(@builtin(global_invocation_id) gid: vec3u) {
+  let dim = textureDimensions(dstTex);
+  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / vec2f(dim);
+  let t = u_bl.texelClamp.xy;
+  let r = karis(
+    preTap(uv + vec2f(-2.0,  2.0) * t), preTap(uv + vec2f(0.0,  2.0) * t), preTap(uv + vec2f(2.0,  2.0) * t),
+    preTap(uv + vec2f(-2.0,  0.0) * t), preTap(uv),                          preTap(uv + vec2f(2.0,  0.0) * t),
+    preTap(uv + vec2f(-2.0, -2.0) * t), preTap(uv + vec2f(0.0, -2.0) * t), preTap(uv + vec2f(2.0, -2.0) * t),
+    preTap(uv + vec2f(-1.0,  1.0) * t), preTap(uv + vec2f(1.0,  1.0) * t),
+    preTap(uv + vec2f(-1.0, -1.0) * t), preTap(uv + vec2f(1.0, -1.0) * t)
+  );
+  textureStore(dstTex, vec2i(gid.xy), r);
+}
+
+// For a 2:1 reduction, adjacent outputs share all but one row/column of
+// their 3x3 wide taps and 2x2 inner taps. Store the two lattices separately.
+// 181 filtered samples per 8x8 tile, down from 832. Keep preTap in f32.
+var<workgroup> wide: array<vec3f, 100>;
+var<workgroup> inner: array<vec3f, 81>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_bloom_prefilter_tiled(@builtin(global_invocation_id) gid: vec3u,
+                            @builtin(local_invocation_id) lid: vec3u,
+                            @builtin(local_invocation_index) lane: u32) {
+  let dim = textureDimensions(dstTex);
+  let origin = vec2f(gid.xy - lid.xy);
+  for (var k = lane; k < 100u; k += 64u) {
+    let p = origin + vec2f(f32(k % 10u), f32(k / 10u)) - 0.5;
+    wide[k] = preTap(p / vec2f(dim));
+  }
+  for (var k = lane; k < 81u; k += 64u) {
+    let p = origin + vec2f(f32(k % 9u), f32(k / 9u));
+    inner[k] = preTap(p / vec2f(dim));
+  }
+  // Even the lanes outside the final partial tile contribute halo samples.
+  workgroupBarrier();
+  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
+  let a = lid.x + 10u * lid.y;
+  let b = lid.x + 9u * lid.y;
+  let r = karis(
+    wide[a + 20u], wide[a + 21u], wide[a + 22u],
+    wide[a + 10u], wide[a + 11u], wide[a + 12u],
+    wide[a],       wide[a + 1u],  wide[a + 2u],
+    inner[b + 9u], inner[b + 10u], inner[b], inner[b + 1u]
+  );
+  textureStore(dstTex, vec2i(gid.xy), r);
 }
 `;
 
@@ -328,12 +379,27 @@ struct CompUniforms {
 struct PostOut {
   @builtin(position) clip: vec4f,
   @location(0) uv: vec2f,
+  @location(1) @interpolate(flat) exposure: f32,
+  @location(2) @interpolate(flat) streak0: vec4f,
+  @location(3) @interpolate(flat) streak1: vec4f,
 };
 
 @vertex
 fn vs_post(@builtin(vertex_index) v: u32) -> PostOut {
   let p = vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2.0 - 1.0;
-  return PostOut(vec4f(p, 0.0, 1.0), vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5));
+  var o: PostOut;
+  o.clip = vec4f(p, 0.0, 1.0);
+  o.uv = vec2f(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+  // Compute frame-wide values at the three vertices of the screen triangle.
+  o.exposure = u_p.expoParams.x;
+  if (u_p.expoParams.y > 0.5) {
+    o.exposure *= clamp(u_p.expoParams.z * exp2(-expState[0].x), u_p.expoClamp.x, u_p.expoClamp.y);
+  }
+  if (u_p.dropParams.x > 0.001) {
+    o.streak0 = streakHead(0.0, 0.0625);
+    o.streak1 = streakHead(1.0, 0.03125);
+  }
+  return o;
 }
 
 fn agxContrast(x: vec3f) -> vec3f {
@@ -379,29 +445,38 @@ fn hash33(pIn: vec3f) -> vec3f {
   return fract((p.xxy + p.yxx) * p.zyx);
 }
 
-fn lensDrop(d: vec2f, r: f32) -> vec3f {
-  let dist = length(d);
-  let cov = clamp((r - dist) * u_p.dropParams.w + 0.5, 0.0, 1.0);
-  if (cov <= 0.0) { return vec3f(0.0); }
-  return vec3f(-d * 1.8 * cov, 0.22 * smoothstep(0.6, 1.0, dist / max(r, 1e-5)) * cov);
+fn lensDrop(d: vec2f, r: f32, seed: f32) -> vec3f {
+  if (r < 1e-5 || dot(d, d) >= r * r) { return vec3f(0.0); }
+  // Gravity flattens the lower lobe. Keep the entire footprint inside
+  // the original radius, even for a tilted bead near a tile boundary.
+  let axis = normalize(vec2f(1.0, (seed - 0.5) * 0.48));
+  let q = d / r;
+  let h = dot(q, vec2f(-axis.y, axis.x));
+  let w = dot(q, axis) * (1.16 + 0.18 * seed + 0.14 * h);
+  let dist = length(vec2f(w, h));
+  // Ease back to the undisturbed image at the contact line. A displacement
+  // smaller than d keeps the image upright through the centre of the bead.
+  let cov = (1.0 - smoothstep(0.56, 1.0, dist)) * smoothstep(0.0, 1.5, r * u_p.dropParams.w);
+  let rim = smoothstep(0.32, 0.85, dist) * cov;
+  let shade = (0.055 + 0.21 * dot(q, vec2f(0.6, -0.8))) * rim;
+  return vec3f(-d * 0.46 * cov, shade);
 }
 
 fn dropLayer(p: vec2f, scale: f32, density: f32, seed: f32) -> vec3f {
   let q = p * scale + seed * 17.31;
   let id = floor(q);
   let h = hash33(vec3f(id, seed));
-  let g = hash33(vec3f(id + 57.0, seed));
   if (h.x > density) { return vec3f(0.0); }
+  let g = hash33(vec3f(id + 57.0, seed));
   let fade = clamp((u_p.dropParams.x - g.x * 0.8) * 6.0, 0.0, 1.0);
   let rf = mix(0.10, 0.24, h.y * h.y);
   let c = vec2f(rf) + vec2f(h.z, g.y) * (1.0 - 2.0 * rf);
-  return lensDrop((fract(q) - c) / scale, rf * fade / scale);
+  return lensDrop((fract(q) - c) / scale, 0.80 * rf * fade / scale, g.z);
 }
 
-fn streak(p: vec2f, id: f32, speed: f32, amp: f32) -> vec3f {
+fn streakHead(id: f32, speed: f32) -> vec4f {
   let R = 0.016;
   let L = 0.45;
-  let W = 0.0035;
   let u = u_p.dropParams.y * speed + id * 0.37;
   let cyc = floor(u) - 128.0 * floor(floor(u) / 128.0);
   var f = fract(u);
@@ -410,41 +485,54 @@ fn streak(p: vec2f, id: f32, speed: f32, amp: f32) -> vec3f {
   let x0 = (0.08 + 0.84 * h.x) * u_p.dropParams.z;
   let hy = mix(1.0 + R, -R - L, f);
   let hx = x0 + 0.006 * sin(hy * 14.0 + h.y * 6.28);
-  var o = lensDrop(p - vec2f(hx, hy), R * amp);
-  let ty = p.y - hy;
+  return vec4f(hx, hy, x0, h.y);
+}
+
+fn streak(p: vec2f, head: vec4f, amp: f32) -> vec3f {
+  let R = 0.016;
+  let L = 0.45;
+  let W = 0.0035;
+  let x0 = head.z;
+  // The head and tail can drift by 0.006. Keep the half-pixel coverage
+  // outside both radii even as a droplet evaporates.
+  if (abs(p.x - x0) > 0.00601 + max(R * amp, W) + 0.5 / u_p.dropParams.w) {
+    return vec3f(0.0);
+  }
+  var o = lensDrop(p - head.xy, R * amp, head.w);
+  let ty = p.y - head.y;
   if (ty > 0.0 && ty < L) {
-    let a = smoothstep(0.0, 0.03, ty) * (1.0 - ty / L) * amp;
-    let tx = (p.x - x0 - 0.006 * sin(p.y * 14.0 + h.y * 6.28)) / W;
+    // The head already bends the image. Let it clear a stationary bead
+    // before the trailing film reaches its full strength.
+    let a = smoothstep(0.0, 0.04, ty) * (1.0 - ty / L) * amp;
+    let tx = (p.x - x0 - 0.006 * sin(p.y * 14.0 + head.w * 6.28)) / W;
     let cov = clamp((1.0 - abs(tx)) * W * u_p.dropParams.w + 0.5, 0.0, 1.0) * a;
-    o += vec3f(-tx * W * 1.8 * cov, 0.0, 0.12 * smoothstep(0.5, 1.0, abs(tx)) * cov);
+    // Match the bead's bend at the centre. Ease back to undistorted
+    // sampling at the rim so a sliding film never reverses the image.
+    let rim = smoothstep(0.5, 1.0, abs(tx));
+    o += vec3f(-tx * W * 0.46 * cov * (1.0 - rim), 0.0, 0.12 * rim * cov);
   }
   return o;
 }
 
-fn evalDroplets(uvYUp: vec2f) -> vec3f {
+fn evalDroplets(uvYUp: vec2f, streak0: vec4f, streak1: vec4f) -> vec3f {
   let p = uvYUp * vec2f(u_p.dropParams.z, 1.0);
   let sa = smoothstep(0.0, 0.4, u_p.dropParams.x);
   let a = dropLayer(p, 6.0, 0.30, 0.0) + dropLayer(p, 10.0, 0.20, 1.0) + dropLayer(p, 17.0, 0.06, 2.0)
-        + streak(p, 0.0, 0.0625, sa) + streak(p, 1.0, 0.03125, sa);
+        + streak(p, streak0, sa) + streak(p, streak1, sa);
   return vec3f(a.x / u_p.dropParams.z, -a.y, min(a.z, 0.5));
 }
 
 @fragment
 fn fs_post(i: PostOut) -> @location(0) vec4f {
-  var ex = u_p.expoParams.x;
-  if (u_p.expoParams.y > 0.5) {
-    ex *= clamp(u_p.expoParams.z * exp2(-expState[0].x), u_p.expoClamp.x, u_p.expoClamp.y);
-  }
-
   var uv = i.uv;
   var dark = 0.0;
   if (u_p.dropParams.x > 0.001) {
-    let dr = evalDroplets(vec2f(i.uv.x, 1.0 - i.uv.y));
+    let dr = evalDroplets(vec2f(i.uv.x, 1.0 - i.uv.y), i.streak0, i.streak1);
     uv = clamp(uv + dr.xy, vec2f(0.0), vec2f(1.0));
     dark = dr.z;
   }
 
-  var c = (textureSampleLevel(hdrTex, linSmp, uv, 0.0).rgb + textureSampleLevel(bloomTex, linSmp, uv, 0.0).rgb * u_p.expoParams.w) * (ex * (1.0 - dark));
+  var c = (textureSampleLevel(hdrTex, linSmp, uv, 0.0).rgb + textureSampleLevel(bloomTex, linSmp, uv, 0.0).rgb * u_p.expoParams.w) * (i.exposure * (1.0 - dark));
   let d = (i.uv - 0.5) * 1.41421356;
   c = agxUltraWater(c, u_p.expoClamp.z, u_p.expoClamp.w) * (1.0 - 0.08 * dot(d, d));
   let srgb = select(pow(max(c, vec3f(1e-6)), vec3f(1.0 / 2.4)) * 1.055 - 0.055, c * 12.92, c <= vec3f(0.0031308));
@@ -485,7 +573,7 @@ export class PostFX {
     this.width = 0;
     this.height = 0;
 
-    this.expStateBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    this.expStateBuf = device.createBuffer({ size: 16 + 256 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.expUniBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.bloomPreBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.compUniBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -520,9 +608,13 @@ export class PostFX {
         { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
       ],
     });
+    const expLayout = device.createPipelineLayout({ bindGroupLayouts: [this.expBgl] });
+    const expModule = device.createShaderModule({ code: POST_AUTO_EXPOSURE_WGSL });
+    this.meterPipe = device.createComputePipeline({
+      layout: expLayout, compute: { module: expModule, entryPoint: 'cs_meter' },
+    });
     this.expPipe = device.createComputePipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.expBgl] }),
-      compute: { module: device.createShaderModule({ code: POST_AUTO_EXPOSURE_WGSL }), entryPoint: 'cs_auto_exposure' },
+      layout: expLayout, compute: { module: expModule, entryPoint: 'cs_auto_exposure' },
     });
 
     // 3. Exact 6-level CoD AW Compute Bloom pipelines (prefilter + 5 downsamples + 5 additive 9-tap tent upsamples)
@@ -534,10 +626,13 @@ export class PostFX {
         { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
       ],
     });
-    this.blPrePipe = device.createComputePipeline({
-      layout: device.createPipelineLayout({ bindGroupLayouts: [this.blPreBgl] }),
-      compute: { module: device.createShaderModule({ code: POST_BLOOM_WGSL }), entryPoint: 'cs_bloom_prefilter' },
+    const preLayout = device.createPipelineLayout({ bindGroupLayouts: [this.blPreBgl] });
+    const preModule = device.createShaderModule({ code: POST_BLOOM_WGSL });
+    const makePrefilter = entryPoint => device.createComputePipeline({
+      layout: preLayout, compute: { module: preModule, entryPoint },
     });
+    this.blPrePipe = makePrefilter('cs_bloom_prefilter');
+    this.blPreTiledPipe = makePrefilter('cs_bloom_prefilter_tiled');
 
     this.blDnBgl = device.createBindGroupLayout({
       entries: [
@@ -569,11 +664,11 @@ export class PostFX {
     // 4. Composite render pipeline (writes display-ready sRGB directly to swapchain!)
     this.compBgl = device.createBindGroupLayout({
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+        { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
     const compMod = device.createShaderModule({ code: POST_COMPOSITE_WGSL });
@@ -630,7 +725,7 @@ export class PostFX {
             { binding: 1, resource: srcView },
             { binding: 2, resource: this._bloomUpViews[0] },
             { binding: 3, resource: this._samplers.linClamp },
-            { binding: 4, resource: { buffer: this.expStateBuf } },
+            { binding: 4, resource: { buffer: this.expStateBuf, size: 16 } },
           ],
         }),
       };
@@ -639,12 +734,19 @@ export class PostFX {
     return g;
   }
 
+  reset() {
+    this._snap = true;
+    this._frame = this._time = this.params.droplets = 0;
+  }
+
   setSize(w, h) {
     const W = Math.max(1, Math.floor(w)), H = Math.max(1, Math.floor(h));
     if (W === this.width && H === this.height && this.hdrWork) return;
     this.width = W;
     this.height = H;
     this._snap = true;
+    this._prefilter = (W | H) & 1 ? this.blPrePipe : this.blPreTiledPipe;
+    this._bloomThreshold = undefined;
 
     this.hdrWork?.destroy();
     for (const t of this.bloomDown) t.destroy();
@@ -751,13 +853,15 @@ export class PostFX {
       this._snap = true;
     }
 
-    // Update bloom prefilter uniforms
-    if (p.bloomStrength > 0) {
+    // Only the dimensions, threshold and clamp affect this persistent buffer.
+    if (p.bloomStrength > 0 && (this._bloomThreshold !== p.bloomThreshold || this._bloomClamp !== p.bloomClamp)) {
       const th = p.bloomThreshold, knee = Math.max(th * 0.5, 1e-4);
       const bf = this._bloomPreF32;
       bf[0] = 1 / this.width; bf[1] = 1 / this.height; bf[2] = p.bloomClamp; bf[3] = 0;
       bf[4] = th - knee; bf[5] = 2 * knee; bf[6] = 0.25 / knee; bf[7] = th;
       this.device.queue.writeBuffer(this.bloomPreBuf, 0, bf);
+      this._bloomThreshold = th;
+      this._bloomClamp = p.bloomClamp;
     }
 
     // Update composite uniforms
@@ -791,6 +895,8 @@ export class PostFX {
 
     if (!nearSurface && !p.autoExposure && !(p.bloomStrength > 0)) return;
 
+    // Reset the lens reduction in the same command stream as its two dispatches.
+    if (nearSurface && !fullSubmerged) encoder.clearBuffer(this._underwater.lensWet);
     const pass = encoder.beginComputePass({ timestampWrites: timer?.writes('post') });
     // 1. Underwater lens + half-res god-rays + apply (SKIPPED completely when above water!)
     if (nearSurface) {
@@ -799,16 +905,19 @@ export class PostFX {
       pass.setBindGroup(0, this._uwBg);
       pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8), 1);
     }
-    // 2. Auto-exposure single-workgroup 128x128 metering + temporal adaptation
+    // 2. The dispatch boundary makes all 256 block means visible to the
+    // original reduction tree. Both kernels share the same pipeline layout.
     if (p.autoExposure) {
-      pass.setPipeline(this.expPipe);
+      pass.setPipeline(this.meterPipe);
       pass.setBindGroup(0, srcGroup.expBg);
+      pass.dispatchWorkgroups(16, 16, 1);
+      pass.setPipeline(this.expPipe);
       pass.dispatchWorkgroups(1, 1, 1);
     }
     // 3. Exact 6-level CoD AW 13-tap Karis downsample + 5x 9-tap additive tent upsample (1 compute pass!)
     if (p.bloomStrength > 0) {
       const s0 = this._bloomSizes[0];
-      pass.setPipeline(this.blPrePipe);
+      pass.setPipeline(this._prefilter);
       pass.setBindGroup(0, srcGroup.blPreBg);
       pass.dispatchWorkgroups(Math.ceil(s0[0] / 8), Math.ceil(s0[1] / 8), 1);
 

@@ -23,6 +23,7 @@ struct QueryMeta {
 @group(0) @binding(7) var linClampSmp: sampler;
 @group(0) @binding(8) var<storage, read> queryPts: array<vec2f>;
 @group(0) @binding(9) var<storage, read_write> queryOut: array<vec4f>;
+@group(0) @binding(10) var rockField: texture_2d_array<f32>;
 
 ${SHORE_FUNCS_WGSL}
 ${WATER_FUNCS_WGSL}
@@ -38,7 +39,7 @@ fn cs_water_query(@builtin(global_invocation_id) gid: vec3u) {
 `;
 
 export class WaterQuery {
-  constructor(device, sharedBuf, ocean, shore, samplers, capacity = 512) {
+  constructor(device, sharedBuf, ocean, shore, samplers, capacity = 512, slots = 3) {
     this.device = device;
     this.ocean = ocean;
     this.capacity = capacity;
@@ -46,7 +47,7 @@ export class WaterQuery {
     this.metaBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.ptsBuf = device.createBuffer({ size: capacity * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     this.outBuf = device.createBuffer({ size: capacity * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
-    this.ring = createReadbackRing(device, capacity * 16, { slots: 3, label: 'uw-water-query' });
+    this.ring = createReadbackRing(device, capacity * 16, { slots, label: 'uw-water-query' });
 
     const bgl = device.createBindGroupLayout({
       entries: [
@@ -60,6 +61,7 @@ export class WaterQuery {
         { binding: 7, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
         { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
         { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 10, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d-array' } },
       ],
     });
     this.pipeline = device.createComputePipeline({
@@ -79,6 +81,7 @@ export class WaterQuery {
         { binding: 7, resource: samplers.linClamp },
         { binding: 8, resource: { buffer: this.ptsBuf } },
         { binding: 9, resource: { buffer: this.outBuf } },
+        { binding: 10, resource: shore.rockField },
       ],
     }));
 
@@ -87,6 +90,11 @@ export class WaterQuery {
     this._copySeq = 0;
     this._metaByFrame = new Map();
     this._lastGen = 0;
+    this.frame = 0;
+    // Lifetime counters survive shot resets. Misses include a full ring and
+    // failed readbacks, so a benchmark can report the latter separately.
+    this.missed = this.mapFailures = 0;
+    this.sampleFrame = null;
 
     // Public readback state matching upstream Floaters contract
     this.result = new Float32Array(capacity * 4);
@@ -94,6 +102,17 @@ export class WaterQuery {
     this.resultTag = -1;
     this.resultTime = 0;
   }
+
+  // Never rewind the ring's frame counter. Pending callbacks from an earlier
+  // shot can still complete, but have no matching metadata after a cut.
+  reset() {
+    this._metaByFrame.clear();
+    this._pendingCount = this.resultCount = 0;
+    this.resultTag = -1;
+    this.sampleFrame = null;
+  }
+
+  get age() { return this.sampleFrame === null ? null : this.frame - this.sampleFrame; }
 
   /** Pull latest completed ring snapshot (non-blocking, zero stalls). */
   poll() {
@@ -108,6 +127,7 @@ export class WaterQuery {
         this.resultCount = meta.count;
         this.resultTag = meta.tag;
         this.resultTime = meta.time;
+        this.sampleFrame = meta.frame;
       }
       for (const k of this._metaByFrame.keys()) {
         if (k <= snap.frame) this._metaByFrame.delete(k);
@@ -117,13 +137,18 @@ export class WaterQuery {
 
   /** Stage query points for this frame's compute dispatch. */
   prepare(xz, count, tag, time) {
+    this.frame++;
     const n = Math.min(count | 0, this.capacity);
     this._pendingCount = n;
     this._queuedTag = tag;
     this._queuedTime = time;
     if (n <= 0) return;
-    this._metaU32[0] = n;
-    this.device.queue.writeBuffer(this.metaBuf, 0, this._metaU32);
+    // Only the point count lives on the GPU. Its uniform survives cuts,
+    // and is unchanged while the camera and the same hulls move.
+    if (this._metaU32[0] !== n) {
+      this._metaU32[0] = n;
+      this.device.queue.writeBuffer(this.metaBuf, 0, this._metaU32);
+    }
     this.device.queue.writeBuffer(this.ptsBuf, 0, xz.buffer, xz.byteOffset, n * 8);
   }
 
@@ -143,22 +168,35 @@ export class WaterQuery {
     if (copied) {
       this._copySeq++;
       this._metaByFrame.set(this._copySeq, {
+        frame: this.frame,
         count: this._pendingCount,
         tag: this._queuedTag,
         time: this._queuedTime,
       });
       this._needsSubmitKick = true;
-    }
+    } else this.missed++;
   }
 
-  /** Kick off async mapAsync after main encoder submission completes. */
-  notifySubmitted() {
+  /** Start mapping after submission. The render loop never waits for this. */
+  async notifySubmitted() {
     if (!this._needsSubmitKick) return;
     this._needsSubmitKick = false;
-    this.ring.onSubmitted();
+    const seq = this._copySeq;
+    try {
+      if (await this.ring.onSubmitted()) return;
+    } catch {
+      // Reading the mapped range can reject even after mapAsync succeeded.
+    }
+    // Gelatin also returns false when a newer copy finished first. Ignore
+    // superseded samples and callbacks invalidated by a cut or disposal.
+    if (!this._metaByFrame.delete(seq) || seq < this.ring.latest().frame) return;
+    this.mapFailures++;
+    this.missed++;
   }
 
   dispose() {
+    this.reset();
+    this._needsSubmitKick = false;
     this.ring.dispose();
     this.metaBuf.destroy();
     this.ptsBuf.destroy();

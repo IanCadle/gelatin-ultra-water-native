@@ -2,7 +2,13 @@
 
 Ultra Water is MIT licensed (see [LICENSE](LICENSE)). A few small pieces of its code are adapted from the MIT-licensed projects below. Their copyright notices are kept here, as their licences require. The MIT licence text that applies to each of them is at the end of this file.
 
-Runtime dependencies (three.js, lil-gui) are installed from npm and carry their own licences in `node_modules`. `npm run build` writes their licence texts to `dist/licenses.md` and copies this file to `dist/`, so both ship with every build.
+Gelatin provides the rendering engine and lil-gui provides the settings panel. The production build emits dependency licences in `dist/licenses.md` and copies this file into `dist/`. The three.js notice below credits earlier adaptations.
+
+## Gelatin
+
+- [Gelatin](https://github.com/IanCadle/Gelatin) provides the tiled radix-4 transform design adapted for the four water cascades in `src/water/OceanSim.js`.
+- Copyright (c) 2026 Ian Cadle / Gelatin Contributors
+- MIT License
 
 ## three.js
 

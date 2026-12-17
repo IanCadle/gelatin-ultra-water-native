@@ -7,17 +7,81 @@ const CUBE_SIZE = 1024;
 const IRR_SIZE = 32;
 const PREF_SIZE = 64;
 const PREF_MIPS = 5;
-const CLOUD_H = 2.5;
+const CLOUD_SIZE = 96;
+const BAND_ROWS = 8;
+
+function matchesSky(next, p, elevation, azimuth, cloudCoverage) {
+  return next && next.elevation === elevation && next.azimuth === azimuth &&
+    next.cloudCoverage === cloudCoverage && next.turbidity === p.turbidity &&
+    next.rayleigh === p.rayleigh && next.sunIntensity === p.sunIntensity;
+}
 
 const smoothstepJs = (x, a, b) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
 
+// Reusable periodic noise volume, built on the GPU during the first cloudy sky bake.
+// Whole-cell wrapping keeps both interpolation and Worley sites continuous at tile seams.
+export const CLOUD_NOISE_WGSL = /* wgsl */`
+@group(0) @binding(0) var dst: texture_storage_3d<rgba8unorm, write>;
+
+fn site(cell: vec3i, period: i32) -> vec3f {
+  let i = vec3u(cell & vec3i(period - 1));
+  var h = (i.x * 1597334677u) ^ (i.y * 3812015801u) ^ (i.z * 2798796415u) ^ 0xf24512a9u;
+  h = (h ^ (h >> 16u)) * 0x7feb352du;
+  h = (h ^ (h >> 15u)) * 0x846ca68bu;
+  h ^= h >> 16u;
+  return vec3f(vec3u(h, h >> 10u, h >> 20u) & vec3u(1023u)) / 1023.0;
+}
+
+fn valueNoise(uv: vec3f, period: i32) -> f32 {
+  let p = uv * f32(period);
+  let i = vec3i(p);
+  let u = smoothstep(vec3f(0.0), vec3f(1.0), fract(p));
+  var v = 0.0;
+  for (var k = 0; k < 8; k++) {
+    let corner = vec3i(k & 1, (k >> 1u) & 1, k >> 2u);
+    let w = mix(1.0 - u, u, vec3f(corner));
+    v += site(i + corner, period).x * w.x * w.y * w.z;
+  }
+  return v;
+}
+
+fn cellular(uv: vec3f, period: i32) -> f32 {
+  let p = uv * f32(period);
+  let i = vec3i(p);
+  var r2 = 1.0;
+  for (var z = -1; z <= 1; z++) {
+    for (var y = -1; y <= 1; y++) {
+      for (var x = -1; x <= 1; x++) {
+        let cell = i + vec3i(x, y, z);
+        let delta = p - (vec3f(cell) + site(cell, period));
+        r2 = min(r2, dot(delta, delta));
+      }
+    }
+  }
+  return 1.0 - sqrt(r2);
+}
+
+@compute @workgroup_size(4, 4, 4)
+fn cs_cloud_noise(@builtin(global_invocation_id) id: vec3u) {
+  let uv = (vec3f(id) + 0.5) / ${CLOUD_SIZE}.0;
+  let weather = mix(valueNoise(uv, 8), valueNoise(uv, 16), 0.28);
+  let billow = mix(cellular(uv, 16), cellular(uv, 32), 0.33);
+  // The previously unused alpha channel carries the fine turbulent edges.
+  // A whole number of periods keeps the field continuous across its seams.
+  textureStore(dst, vec3i(id), vec4f(mix(weather, billow, 0.33), billow, valueNoise(uv, 32), valueNoise(uv, 64)));
+}
+`;
+
 export const SKY_CUBE_BAKE_WGSL = /* wgsl */`
 ${ATMO_COMMON_WGSL}
 
-const CLOUD_H: f32 = ${CLOUD_H.toFixed(2)};
+// Local tangent space, kilometres. A common condensation level gives cumulus flat bases.
+const CLOUD_FLOOR: f32 = 1.3;
+const CLOUD_DEPTH: f32 = 1.85;
+const CLOUD_H: f32 = CLOUD_FLOOR + CLOUD_DEPTH * 0.5;
 const WATER_BODY: vec3f = vec3f(0.02, 0.035, 0.045);
 
 @group(0) @binding(0) var<uniform> u_atmo: AtmoUniforms;
@@ -25,6 +89,8 @@ const WATER_BODY: vec3f = vec3f(0.02, 0.035, 0.045);
 @group(0) @binding(2) var skyViewTex: texture_2d<f32>;
 @group(0) @binding(3) var linSmp: sampler;
 @group(0) @binding(4) var dstCube: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(5) var clouds: texture_3d<f32>;
+@group(0) @binding(6) var repeatSmp: sampler;
 
 fn sampleTrans(h: f32, mu: f32) -> vec3f {
   return textureSampleLevel(transTex, linSmp, transUv(h, mu), 0.0).rgb;
@@ -47,37 +113,86 @@ fn faceDir(uv: vec2f, face: u32) -> vec3f {
   return vec3f(-c.x, -c.y, -1.0);
 }
 
-fn gradient(i: vec2f) -> vec2f {
-  var p = fract(vec3f(i.x, i.y, i.x) * vec3f(0.1031, 0.1030, 0.0973));
-  p += dot(p, p.yzx + 33.33);
-  return fract((p.xx + p.yz) * p.zy) * 2.0 - 1.0;
+fn cloudUV(p: vec3f) -> vec3f {
+  // Wind shear displaces the high towers a little farther downwind than
+  // their bases. Both the solar and viewing rays traverse the same volume.
+  let rise = p.y - CLOUD_FLOOR;
+  let q = p + vec3f(0.113, 0.0, -0.058) * (rise * rise);
+  return q * vec3f(1.0, 1.18, 1.0) / 24.0 + vec3f(0.37, 0.61, 0.18);
 }
 
-fn cnoise(p: vec2f) -> f32 {
-  let i = floor(p);
-  let f = fract(p);
-  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let a = dot(gradient(i), f);
-  let b = dot(gradient(i + vec2f(1.0, 0.0)), f - vec2f(1.0, 0.0));
-  let c = dot(gradient(i + vec2f(0.0, 1.0)), f - vec2f(0.0, 1.0));
-  let d = dot(gradient(i + vec2f(1.0, 1.0)), f - vec2f(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y) * 1.6;
+fn cloudShape(p: vec3f, h: f32, threshold: f32) -> f32 {
+  let field = textureSampleLevel(clouds, repeatSmp, cloudUV(p), 0.0);
+  let weather = field.r + 0.085 * (field.a - 0.5);
+  let y = h - 0.23;
+  return weather - threshold - 0.365 * y * y - 0.25 * smoothstep(0.78, 1.0, h);
 }
 
-fn cfbm(pIn: vec2f) -> f32 {
-  var p = pIn;
-  var s = 0.0;
-  var a = 1.0;
-  for (var i = 0; i < 4; i++) {
-    s += a * cnoise(p);
-    a *= 0.5;
-    p *= 2.0;
+// Four increasingly broad steps along the solar ray. The multiple-scattering
+// term below uses the same optical depth with a longer effective mean free path.
+fn cloudShadow(p: vec3f, sun: vec3f, threshold: f32) -> f32 {
+  var od = 0.0;
+  var stepLen = 0.095;
+  var t = 0.0;
+  for (var j = 0; j < 4; j++) {
+    let q = p + sun * (t + 0.5 * stepLen);
+    let h = (q.y - CLOUD_FLOOR) / CLOUD_DEPTH;
+    if (h >= 1.0 || h < 0.0) { break; }
+    od += smoothstep(-0.035, 0.135, cloudShape(q, h, threshold)) * stepLen;
+    t += stepLen;
+    stepLen *= 2.1;
   }
-  return s;
+  return od * 8.0;
+}
+
+// Integrate premultiplied radiance and remaining transmission front to back.
+// Sample on concentric shells centred on the observer. Neighbouring rays share
+// sample radii even at grazing angles, avoiding horizon stripes and dither noise.
+fn cloudLayer(d: vec3f, sunDir: vec3f, sun: vec3f, ambient: vec3f, coverage: f32) -> vec4f {
+  let threshold = 0.81 - coverage * 0.49;
+  let base = CLOUD_FLOOR - OBS_H;
+  let logStep = log((base + CLOUD_DEPTH) / base) / 24.0;
+  let first = floor(-log(d.y) / logStep) + 0.5;
+  let mu = clamp(dot(d, sunDir), -1.0, 1.0);
+  let silver = 0.07 / (1.07 - mu);
+  var through = 1.0;
+  var light = vec3f(0.0);
+  for (var k = 0; k <= 24; k++) {
+    let t = base * exp((first + f32(k)) * logStep);
+    let h = (t * d.y - base) / CLOUD_DEPTH;
+    if (h <= 0.0 || h >= 1.0) { continue; }
+    let ds = t * logStep;
+    let p = d * t + vec3f(0.0, OBS_H, 0.0);
+    let shape = cloudShape(p, h, threshold);
+    let detailWeight = min(1.0, 0.20 / ds);
+    if (shape < -0.018 - 0.13 * detailWeight) { continue; }
+    // Resolve folds from about 200 m down to 25 m with a single lookup.
+    // Fade their contribution on long, low rays near the horizon.
+    let detail = textureSampleLevel(clouds, repeatSmp, cloudUV(p).zxy * 15.36, 0.0);
+    let erosion = detailWeight * dot(detail - vec4f(0.495, 0.47, 0.5, 0.5), vec4f(0.083, 0.097, 0.046, 0.026));
+    let density = smoothstep(-0.018, 0.119, shape + erosion) * smoothstep(0.0, 0.089, h);
+    if (density <= 0.0) { continue; }
+    // Replace the coarse estimate for the first few metres of the solar
+    // ray with local density. Thin wisps admit more light than their core.
+    let local = density - smoothstep(-0.035, 0.135, shape);
+    let od = max(0.0, cloudShadow(p, sunDir, threshold) + 0.31 * local);
+    let direct = exp(-od);
+    let diffuse = exp(-0.29 * od);
+    let sunlight = sun * (0.018 + 0.085 * diffuse + (0.175 + 0.5 * silver) * direct);
+    let inscatter = ambient * (0.68 + 0.6 * h) + sunlight;
+    let alpha = 1.0 - exp(-density * ds * 10.0);
+    light += through * alpha * inscatter;
+    through *= 1.0 - alpha;
+    if (through < 0.008) { break; }
+  }
+  return vec4f(light, through);
 }
 
 @compute @workgroup_size(8, 8, 1)
-fn cs_bake_sky_cube(@builtin(global_invocation_id) gid: vec3u) {
+fn cs_bake_sky_cube(@builtin(global_invocation_id) local: vec3u) {
+  // The spare fourth Mie lane is zero for a full bake. A staged strip
+  // uses the exact same integer texel coordinates and cloud integration.
+  let gid = local + vec3u(0u, u32(u_atmo.mieParams.w), 0u);
   if (gid.x >= ${CUBE_SIZE}u || gid.y >= ${CUBE_SIZE}u || gid.z >= 6u) { return; }
   let uv = (vec2f(gid.xy) + 0.5) / f32(${CUBE_SIZE}u);
   let d = normalize(faceDir(uv, gid.z));
@@ -95,30 +210,19 @@ fn cs_bake_sky_cube(@builtin(global_invocation_id) gid: vec3u) {
 
   var col = sampleSkyView(d, sunDir);
   var vis = 1.0;
-  if (d.y > 1e-3 && cloudCov > 0.0) {
-    let p = (d.xz / d.y) * 0.396;
-    let n = clamp(cfbm(p) * 0.7 + 0.5, 0.0, 1.0);
-    let th = 1.0 - clamp(cloudCov + cnoise(p * 0.3) * 0.222, 0.0, 1.0);
-    let fade = smoothstep(0.0, 0.063, d.y);
-    let mask = smoothstep(th, th + 0.3, n) * fade;
-    let depth = max(0.0, n - th);
-    let beer = exp(-4.0 * depth);
-    let shade = mix(0.45, 1.0, clamp(beer * (1.0 - beer * beer) * 2.6, 0.0, 1.0));
+  if (d.y > 0.025 && cloudCov > 0.0) {
     let c = dot(d, sunDir);
-    let silver = clamp(0.51 / pow(max(1.49 - c * 1.4, 0.01), 1.5), 0.0, 3.0);
-    let edge = mask * (1.0 - mask) * 4.0;
-    let alpha = (1.0 - exp(-depth * 6.6)) * fade;
-
     let r0 = RB + OBS_H;
     let rc = RB + CLOUD_H;
     let t = -r0 * d.y + sqrt(r0 * r0 * d.y * d.y + (rc - r0) * (rc + r0));
     let muV = (r0 * d.y + t) / rc;
     let muS = clamp((r0 * sunDir.y + t * c) / rc, -1.0, 1.0);
-    let sun = u_atmo.rayleighIllum.w * sampleTrans(CLOUD_H, muS) * sunVisible(CLOUD_H, rc, muS) * 0.22;
-    let cloud = up + sun * (shade + silver * edge * 0.6);
+    let sun = u_atmo.rayleighIllum.w * sampleTrans(CLOUD_H, muS) * sunVisible(CLOUD_H, rc, muS);
+    let layer = cloudLayer(d, sunDir, sun, up, cloudCov);
     let tv = clamp(sampleTrans(OBS_H, d.y) / max(sampleTrans(CLOUD_H, muV), vec3f(1e-4)), vec3f(0.0), vec3f(1.0));
-    col = mix(col, mix(col, cloud, tv), alpha);
-    vis = 1.0 - alpha;
+    let fade = smoothstep(0.025, 0.115, d.y);
+    col = mix(col, layer.rgb + col * layer.a, tv * fade);
+    vis = mix(1.0, layer.a, fade);
   }
   textureStore(dstCube, vec2i(gid.xy), i32(gid.z), vec4f(col, vis));
 }
@@ -278,14 +382,15 @@ fn fs_sky_bg(i: SkyBgOut) -> @location(0) vec4f {
 `;
 
 export class SkySystem {
-  constructor(device, mipgen, sharedBuf, samplers, msaa = 4) {
+  constructor(device, mipgen, sharedBuf, samplers, msaa = 4, stageTour = false) {
     this.device = device;
     this.mipgen = mipgen;
     this.cubeSize = CUBE_SIZE;
+    this.tourCopies = 0;
     this.maxLod = Math.log2(CUBE_SIZE);
     this.sunDir = [0, 1, 0];
     this.sunColor = [1, 1, 1];
-    this.params = { elevation: 3.5, azimuth: 205, turbidity: 2, rayleigh: 1, cloudCoverage: 0.38, sunIntensity: 9 };
+    this.params = { elevation: 3.5, azimuth: 205, turbidity: 1.8, rayleigh: 1, cloudCoverage: 0.38, sunIntensity: 9 };
 
     this.atmoBuf = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this._atmoF32 = new Float32Array(20);
@@ -296,7 +401,7 @@ export class SkySystem {
       size: [CUBE_SIZE, CUBE_SIZE, 6],
       mipLevelCount: mipCount,
       format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | (stageTour ? GPUTextureUsage.COPY_DST : 0),
       label: 'uw-sky-cube',
     });
     this.cube = this.cubeTex.createView({ dimension: 'cube', baseMipLevel: 0, mipLevelCount: mipCount });
@@ -377,6 +482,29 @@ export class SkySystem {
       this._prefMips.push({ sz, buf, bg });
     }
 
+    this.cloudTex = device.createTexture({
+      size: [CLOUD_SIZE, CLOUD_SIZE, CLOUD_SIZE],
+      dimension: '3d', format: 'rgba8unorm',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      label: 'uw-cloud-noise',
+    });
+    const cloudView = this.cloudTex.createView({ dimension: '3d' });
+    const cloudSampler = device.createSampler({
+      addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat',
+      magFilter: 'linear', minFilter: 'linear',
+    });
+    const cloudBgl = device.createBindGroupLayout({
+      entries: [
+        { binding: 0, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' } },
+      ],
+    });
+    this.cloudPipe = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [cloudBgl] }),
+      compute: { module: device.createShaderModule({ code: CLOUD_NOISE_WGSL }), entryPoint: 'cs_cloud_noise' },
+    });
+    this.cloudBg = device.createBindGroup({ layout: cloudBgl, entries: [{ binding: 0, resource: cloudView }] });
+    this.cloudReady = false;
+
     const bakeBgl = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -384,22 +512,36 @@ export class SkySystem {
         { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
         { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
         { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
+        { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+        { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       ],
     });
     this.bakePipe = device.createComputePipeline({
       layout: device.createPipelineLayout({ bindGroupLayouts: [bakeBgl] }),
       compute: { module: device.createShaderModule({ code: SKY_CUBE_BAKE_WGSL }), entryPoint: 'cs_bake_sky_cube' },
     });
-    this.bakeBg = device.createBindGroup({
+    const bakeGroup = output => device.createBindGroup({
       layout: bakeBgl,
       entries: [
         { binding: 0, resource: { buffer: this.atmoBuf } },
         { binding: 1, resource: this.atmosphere.transView },
         { binding: 2, resource: this.atmosphere.skyView },
         { binding: 3, resource: samplers.linClamp },
-        { binding: 4, resource: this._cubeMip0 },
+        { binding: 4, resource: output },
+        { binding: 5, resource: cloudView },
+        { binding: 6, resource: cloudSampler },
       ],
     });
+    this.bakeBg = bakeGroup(this._cubeMip0);
+    if (stageTour) {
+      // A single desktop mip (48 MiB). The active cube, irradiance and
+      // specular maps keep their views and bindings across every cut.
+      this._tourTex = device.createTexture({
+        size: [CUBE_SIZE, CUBE_SIZE, 6], format: 'rgba16float',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC, label: 'uw-tour-sky',
+      });
+      this._tourBg = bakeGroup(this._tourTex.createView({ dimension: '2d-array' }));
+    }
 
     this.bgBgl = device.createBindGroupLayout({
       entries: [
@@ -437,40 +579,85 @@ export class SkySystem {
     return p;
   }
 
-  /** Recompute sunDir/sunColor and bake atmosphere LUTs + sky cubemap + mips in 1 compute pass. */
-  update(encoder = null, timer = null) {
-    const p = this.params;
+  _writeSun(p, sunDir, sunColor) {
     const phi = ((90 - p.elevation) * Math.PI) / 180;
     const theta = (p.azimuth * Math.PI) / 180;
     // Spherical coordinates (r=1, polar phi, azimuth theta): (sin(phi)*sin(theta), cos(phi), sin(phi)*cos(theta))
     const sinPhi = Math.sin(phi);
-    this.sunDir[0] = sinPhi * Math.sin(theta);
-    this.sunDir[1] = Math.cos(phi);
-    this.sunDir[2] = sinPhi * Math.cos(theta);
+    sunDir[0] = sinPhi * Math.sin(theta);
+    sunDir[1] = Math.cos(phi);
+    sunDir[2] = sinPhi * Math.cos(theta);
 
     const c = atmosphereCoefficients(p);
-    const T = transmittance(c, OBSERVER_ALTITUDE, Math.max(this.sunDir[1], 0));
+    const T = transmittance(c, OBSERVER_ALTITUDE, Math.max(sunDir[1], 0));
     const fade = smoothstepJs(p.elevation, -2, 2);
     const sc = p.sunIntensity * fade;
-    this.sunColor[0] = T[0] * sc;
-    this.sunColor[1] = T[1] * sc;
-    this.sunColor[2] = T[2] * sc;
+    sunColor[0] = T[0] * sc;
+    sunColor[1] = T[1] * sc;
+    sunColor[2] = T[2] * sc;
 
     const f = this._atmoF32;
     f[0] = c.rayleigh[0]; f[1] = c.rayleigh[1]; f[2] = c.rayleigh[2]; f[3] = Math.PI * p.sunIntensity;
-    f[4] = c.ozone[0]; f[5] = c.ozone[1]; f[6] = c.ozone[2]; f[7] = this.sunDir[1];
+    f[4] = c.ozone[0]; f[5] = c.ozone[1]; f[6] = c.ozone[2]; f[7] = sunDir[1];
     f[8] = c.mieScattering; f[9] = c.mieExtinction; f[10] = p.cloudCoverage; f[11] = 0;
-    f[12] = this.sunDir[0]; f[13] = this.sunDir[1]; f[14] = this.sunDir[2]; f[15] = 0;
-    f[16] = this.sunColor[0]; f[17] = this.sunColor[1]; f[18] = this.sunColor[2]; f[19] = 0;
+    f[12] = sunDir[0]; f[13] = sunDir[1]; f[14] = sunDir[2]; f[15] = 0;
+    f[16] = sunColor[0]; f[17] = sunColor[1]; f[18] = sunColor[2]; f[19] = 0;
     this.device.queue.writeBuffer(this.atmoBuf, 0, f);
+  }
 
+  _prepareTables(pass, p) {
+    this.atmosphere.encode(pass, p);
+    if (!this.cloudReady && p.cloudCoverage > 0) {
+      pass.setPipeline(this.cloudPipe);
+      pass.setBindGroup(0, this.cloudBg);
+      pass.dispatchWorkgroups(CLOUD_SIZE / 4, CLOUD_SIZE / 4, CLOUD_SIZE / 4);
+      this.cloudReady = true;
+    }
+  }
+
+  // Call only on tour frames without a live sky update. The atmosphere
+  // tables and their uniform are private to the baker. Scene draws read
+  // the finished maps and WaterShared, so the current lighting stays put.
+  prepareTour(encoder, [elevation, azimuth, cloudCoverage = .36], timer = null) {
+    if (!this._tourTex) return;
+    let next = this._next;
+    if (!matchesSky(next, this.params, elevation, azimuth, cloudCoverage)) {
+      next = this._next = { ...this.params, elevation, azimuth, cloudCoverage, row: 0 };
+    }
+    if (next.row === CUBE_SIZE) return;
+    const pass = encoder.beginComputePass({ timestampWrites: timer?.writes('sky') });
+    if (!next.row) {
+      this._writeSun(next, [], []);
+      this._prepareTables(pass, next);
+    } else {
+      this._atmoF32[11] = next.row;
+      this.device.queue.writeBuffer(this.atmoBuf, 0, this._atmoF32);
+    }
+    pass.setPipeline(this.bakePipe);
+    pass.setBindGroup(0, this._tourBg);
+    pass.dispatchWorkgroups(CUBE_SIZE / 8, BAND_ROWS / 8, 6);
+    pass.end();
+    next.row += BAND_ROWS;
+  }
+
+  update(encoder = null, timer = null) {
+    const p = this.params;
+    const ready = this._next?.row === CUBE_SIZE && matchesSky(this._next, p, p.elevation, p.azimuth, p.cloudCoverage);
+    this._next = null;
+    this._writeSun(p, this.sunDir, this.sunColor);
     const ownEnc = !encoder;
     const enc = encoder ?? this.device.createCommandEncoder();
+    if (ready) {
+      enc.copyTextureToTexture({ texture: this._tourTex }, { texture: this.cubeTex }, [CUBE_SIZE, CUBE_SIZE, 6]);
+      this.tourCopies++;
+    }
     const pass = enc.beginComputePass({ timestampWrites: timer?.writes('sky') });
-    this.atmosphere.encode(pass);
-    pass.setPipeline(this.bakePipe);
-    pass.setBindGroup(0, this.bakeBg);
-    pass.dispatchWorkgroups(Math.ceil(CUBE_SIZE / 8), Math.ceil(CUBE_SIZE / 8), 6);
+    if (!ready) {
+      this._prepareTables(pass, p);
+      pass.setPipeline(this.bakePipe);
+      pass.setBindGroup(0, this.bakeBg);
+      pass.dispatchWorkgroups(CUBE_SIZE / 8, CUBE_SIZE / 8, 6);
+    }
     this.mipgen.encode(pass, this._cubeMipPlan);
     pass.setPipeline(this.irrPipe);
     pass.setBindGroup(0, this.irrBg);
@@ -493,6 +680,8 @@ export class SkySystem {
 
   dispose() {
     this.atmosphere.dispose();
+    this._tourTex?.destroy();
+    this.cloudTex.destroy();
     this.cubeTex.destroy();
     this.irrTex.destroy();
     this.prefTex.destroy();

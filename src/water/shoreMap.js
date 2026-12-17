@@ -2,6 +2,8 @@
 // uploaded to native baseline WebGPU 1.0 filterable rgba16float / r16float textures via @gelatin/engine/compute.
 import { uploadTexture } from '@gelatin/engine/compute';
 import { f32ToF16Array } from '../engine/mipgen.js';
+import { createCoastalHistory } from './CoastalMemory.js';
+import { islandHeight } from '../scene/islandHeight.js';
 
 const INF = 1e20;
 
@@ -282,7 +284,47 @@ export function bakeShoreMapCpu(heightFn, extent, size = 512, obstacle = null) {
 
 /** Bake and upload shore, travel, and surf shelter maps to WebGPU 1.0 filterable half-float textures. */
 export function bakeShoreMap(device, heightFn, extent, size = 512, obstacle = null) {
-  const cpu = bakeShoreMapCpu(heightFn, extent, size, obstacle);
+  return uploadShoreMap(device, bakeShoreMapCpu(heightFn, extent, size, obstacle));
+}
+
+export function rockDome(rock) {
+  if (!rock) return null;
+  return (x, z) => {
+    const q = ((x - rock.x) ** 2 + (z - rock.z) ** 2) / (8.5 * 8.5);
+    return q < 1 ? 4 * (1 - q) : -Infinity;
+  };
+}
+
+// The worker imports the same procedural height function. Custom callbacks
+// cannot be structured-cloned, so other terrains keep the synchronous path.
+export async function bakeShoreMapAsync(device, heightFn, extent, size = 512, rock = null) {
+  const fallback = () => bakeShoreMap(device, heightFn, extent, size, rockDome(rock));
+  if (heightFn !== islandHeight || typeof Worker === 'undefined' || import.meta.url.startsWith('file:')) {
+    return fallback();
+  }
+  let worker, cpu;
+  try {
+    worker = new Worker(new URL('./shoreMap.worker.js', import.meta.url), { type: 'module' });
+    cpu = await new Promise((resolve, reject) => {
+      worker.onmessage = (e) => resolve(e.data);
+      worker.onmessageerror = worker.onerror = (e) => {
+        e.preventDefault();
+        reject(new Error(e.message || 'Could not start shore map worker'));
+      };
+      worker.postMessage({ extent, size, rock: rock && { x: rock.x, z: rock.z } });
+    });
+  } catch (error) {
+    console.warn('Shore worker unavailable, baking synchronously.', error);
+    return fallback();
+  } finally {
+    worker?.terminate();
+  }
+  return uploadShoreMap(device, cpu);
+}
+
+function uploadShoreMap(device, cpu) {
+  const { size } = cpu;
+  const historyTex = createCoastalHistory(device);
   const shoreTex = uploadTexture(device, {
     dimension: '2d', format: 'rgba16float', width: size, height: size,
     data: f32ToF16Array(cpu.data), label: 'uw-shore-map',
@@ -303,7 +345,10 @@ export function bakeShoreMap(device, heightFn, extent, size = 512, obstacle = nu
     texture: shoreTex.view,
     travel: travelTex.view,
     surf: surfTex.view,
+    historyTex,
+    history: historyTex.createView({ dimension: '2d-array' }),
     dispose() {
+      historyTex.destroy();
       shoreTex.dispose();
       travelTex.dispose();
       surfTex.dispose();

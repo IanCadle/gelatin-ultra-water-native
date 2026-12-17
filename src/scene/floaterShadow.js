@@ -25,14 +25,20 @@ export class ShadowMaps {
     this.sunCamBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.floatCamBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this._floatCleared = false;
+    this._eye = [0, 0, 0];
+    this._target = [0, 0, 0];
+    this._up = [0, 1, 0];
   }
 
   /** Re-render static sun shadow map (terrain + rocks) when sun direction changes. */
-  encodeSunShadow(encoder, sunDir, drawStaticShadow, timer = null) {
+  encodeSunShadow(encoder, sunDir, drawStaticShadow, timer = null, inland = false) {
     const eye = [sunDir[0] * 2000, sunDir[1] * 2000, sunDir[2] * 2000];
     const up = Math.abs(sunDir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
     mat4.lookAt(eye, [0, 0, 0], up, this._view);
-    mat4.ortho01(-900, 900, -900, 900, 10, 5000, this._proj);
+    // Use the same allocation for both landscapes. The much narrower gorge
+    // can resolve the shadow contact of the individual stream rocks.
+    const span = inland ? 220 : 560;
+    mat4.ortho01(-span, span, -span, span, 10, 5000, this._proj);
     mat4.multiply(this._proj, this._view, this.sunMatrix);
     this.device.queue.writeBuffer(this.sunCamBuf, 0, this.sunMatrix);
 
@@ -81,9 +87,12 @@ export class ShadowMaps {
       if (d > r) r = d;
     }
     const near = 1, far = r + 3000;
-    const eye = [cx + sunDir[0] * (r + 20), cy + sunDir[1] * (r + 20), cz + sunDir[2] * (r + 20)];
-    const up = Math.abs(sunDir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
-    mat4.lookAt(eye, [cx, cy, cz], up, this._view);
+    const eye = this._eye, target = this._target, up = this._up;
+    target[0] = cx; target[1] = cy; target[2] = cz;
+    for (let i = 0; i < 3; i++) eye[i] = target[i] + sunDir[i] * (r + 20);
+    up[2] = Math.abs(sunDir[1]) > 0.99 ? 1 : 0;
+    up[1] = 1 - up[2];
+    mat4.lookAt(eye, target, up, this._view);
     mat4.ortho01(-r, r, -r, r, near, far, this._proj);
     mat4.multiply(this._proj, this._view, this.floatMatrix);
     this.floatBias = 0.03 / (far - near);

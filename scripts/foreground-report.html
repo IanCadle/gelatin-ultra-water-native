@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ultra Water · Where the triangles went</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#091316;color:#eef5f3;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1500px,95%,max(860px,calc((100vh - 260px)*16/9)));margin:22px auto}
+header,nav,footer,.pair,.switch{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin-bottom:14px}h1,p,figure{margin:0}h1{font-size:clamp(22px,2.4vw,34px);letter-spacing:-.04em}
+a,small{color:#94eacf}small{font-weight:700;letter-spacing:.14em;font-size:11px}
+button,select{font:inherit;color:inherit;border:1px solid #37575a;border-radius:7px;background:#132529;padding:7px 10px;cursor:pointer}
+button:hover,select:hover{border-color:#94eacf}button[aria-pressed=true]{background:#94eacf;color:#08221b}
+nav{margin:10px 0}.switch{gap:5px}select{max-width:100%}
+figure{position:relative;overflow:hidden;aspect-ratio:16/9;background:#16262c;border-radius:8px;--x:50%}
+figure:focus-within{outline:2px solid #94eacf}figure img,input,.frame{position:absolute;inset:0;width:100%;height:100%;margin:0}
+figure img{transform-origin:var(--focus,50% 50%)}.zoom img{transform:scale(2)}
+#right{clip-path:inset(0 0 0 var(--x))}
+input{opacity:0;cursor:ew-resize}#guide{position:absolute;left:var(--x);width:2px;height:100%;background:#fff;box-shadow:0 1px 6px #061819}
+#guide:after{content:'↔';position:absolute;top:50%;transform:translate(-48%,-50%);background:white;color:#092021;border-radius:50%;padding:4px 10px;font-size:21px}
+figcaption{position:absolute;inset:12px 12px auto;display:flex;justify-content:space-between;gap:12px;pointer-events:none}
+figcaption b{font-size:14px;border-radius:5px;background:#071516df;padding:6px 10px}#b{margin-left:auto}
+.pair{margin:12px 0}.pair>b{font-size:16px;color:#94eacf}p,footer{font-size:14px;color:#afc5c3}
+#metrics{width:100%;border-collapse:collapse;text-align:right;margin:10px 0;font-size:clamp(12px,1.3vw,14px)}
+#metrics :is(th,td){padding:5px;border-bottom:1px solid #2c4143}
+#metrics tr>:first-child{text-align:left}#metrics .selected{background:#142b2e;color:#94eacf}
+#metrics .slow{color:#ffb286}
+footer{border-top:1px solid #2c4143;margin:14px 0;padding-top:12px}footer a{margin-right:14px}
+@media(max-width:740px){body{font-size:13px}main{margin:14px auto}button,select{padding:5px 7px}figcaption{inset:6px 6px auto}figcaption b{font-size:11px;padding:4px 6px}.switch{gap:4px}}
+</style>
+<main>
+  <header><div><small>GELATIN &nbsp; / &nbsp; ULTRA WATER</small><h1>Where the triangles went</h1></div>
+    <select id="camera" aria-label="Camera and frame"></select></header>
+  <nav>
+    <div class="switch" id="pair">
+      <button>20× outcrops</button><button>Foreground changes</button><button>Combined</button><button>Add 20× to new coast</button>
+    </div>
+    <button id="zoom" aria-pressed="false">2× detail</button>
+  </nav>
+  <figure id="stage">
+    <div class="frame"><img id="first" alt="Reference"></div><div class="frame" id="right"><img id="second" alt="Comparison"></div>
+    <div id="guide"></div><input id="wipe" type="range" min="0" max="100" value="50" aria-label="Slide to compare">
+    <figcaption><b id="a"></b><b id="b"></b></figcaption>
+  </figure>
+  <div class="pair">
+    <div class="switch" id="modes"><button>Left only</button><button>Drag to compare</button><button>Right only</button></div>
+    <b id="count"></b>
+  </div>
+  <p id="detail"></p>
+  <table id="metrics" hidden>
+    <thead><tr><th>Render path</th><th>Boulder triangles submitted</th><th>Whole scene FPS</th><th>GPU p99</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p id="method"></p>
+  <footer><span id="source"></span><div><a href="Foreground.html?view=Wave+impact&amp;compare=1">Rock close-up</a>
+    <a href="Foreground.html?frame=beach-walk-1020.png&amp;compare=1">Walk at 17 s</a><a href="Release.html?view=Beach+walk&amp;trial=20x+integrated">20× timings</a></div></footer>
+</main>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+const el = id => document.getElementById(id);
+const { variants, views, adapter, rock } = JSON.parse(el('data').textContent);
+const params = new URLSearchParams(location.search);
+const camera = el('camera'), stage = el('stage');
+const format = n => n.toLocaleString('en-GB');
+const million = n => (n/1e6).toFixed(2)+'M';
+const buttons = Array.from(el('pair').children), modes = Array.from(el('modes').children);
+const comparisons = rock ? [[0,1],[0,2],[1,2],[0,3]] : [[0,1],[0,2],[0,3],[2,3]];
+const focus = { 'Shoreline':'24% 53%', 'Beach walk':'44% 48%', 'Surf rock':'53% 50%' };
+let mode = [0,1,2,3].includes(+params.get('pair')) && params.has('pair') ? +params.get('pair') : 1;
+for (const s of views) camera.add(new Option(s.view+' · Frame '+s.frame));
+const requested = params.get('view') || (rock ? 'Wave impact' : 'Shoreline');
+camera.selectedIndex = Math.max(0,views.findIndex(s=>s.view===requested));
+if (rock) {
+  document.title = document.querySelector('h1').textContent = 'Close-up rock comparison';
+  const labels = ['Live vs fixed', 'Live vs adaptive', 'Fixed vs adaptive', 'Live vs repeat'];
+  buttons.forEach((b,k)=>b.textContent=labels[k]);
+  el('metrics').hidden=false;
+  el('method').textContent='Triangle counts cover the boulder in the pictured frame. The indexed path did not record its submitted count. Whole scene FPS shows the lower average of '+rock.runs+' runs of '+rock.frames+' frames. GPU p99 shows the higher of the two 99th percentiles. Orange marks a miss against 200 FPS or 5 ms.';
+}
+function rockDetails(s,i,j) {
+  const names=['Live finish','Fixed GPU trial','Adaptive GPU trial','Live repeat'];
+  el('a').textContent=el('first').alt=names[i];
+  el('b').textContent=el('second').alt=names[j];
+  el('count').textContent=format(rock.triangles)+' source triangles in one boulder';
+  el('detail').textContent='The live showcase keeps the grey wet stone finish. The brown material is an experiment we built with Gelatin’s Field tools. Compare fixed and adaptive to see the effect of cluster selection with the same material. Both use the original geometry for shadows, reflections and water contact.';
+  const rows=el('metrics').tBodies[0];
+  rows.replaceChildren();
+  s.metrics.forEach(({triangles,fps,p99},k)=>{
+    const row=rows.insertRow();
+    if (k===i || k===j) row.className='selected';
+    row.insertCell().textContent=names[k];
+    row.insertCell().textContent=triangles==null?'Unmeasured':format(triangles);
+    const rate=row.insertCell(), tail=row.insertCell();
+    rate.textContent=fps.toFixed(1);
+    tail.textContent=p99.toFixed(2)+' ms';
+    if (fps<200) rate.className='slow';
+    if (p99>5) tail.className='slow';
+  });
+}
+function split(n) {
+  el('wipe').value=n;
+  stage.style.setProperty('--x',n+'%');
+  el('a').hidden=n<26; el('b').hidden=n>74;
+  el('guide').hidden=n===0 || n===100;
+  modes.forEach((m,i)=>m.setAttribute('aria-pressed',i===(n===100?0:n===0?2:1)));
+}
+function display() {
+  const s = views[camera.selectedIndex], [i,j] = comparisons[mode], left=variants[i], right=variants[j];
+  stage.style.setProperty('--focus',focus[s.view] || '50% 50%');
+  el('first').src='stills/coast/'+s.files[i]; el('second').src='stills/coast/'+s.files[j];
+  if (rock) rockDetails(s,i,j);
+  else {
+    el('a').textContent=el('first').alt=left.name+' · '+million(left.source);
+    el('b').textContent=el('second').alt=right.name+' · '+million(right.source);
+    el('count').textContent='+'+format(right.source-left.source)+' placed triangles';
+    const change = 'The reworked coast changes the boulder shape, sand relief, deposits, shell beds, wet surfaces and lighting.';
+    const rocks = format(right.count)+' copies of a basalt mesh were placed across the island. Only a fraction of those triangles reach this view.';
+    el('detail').textContent=mode===1 ? change : mode===2 ? change+' '+rocks : rocks;
+  }
+  el('source').textContent=adapter+' · 1080p · 4× MSAA · '+(left.build===right.build?left.build:left.build+' → '+right.build);
+  buttons.forEach((b,k)=>b.setAttribute('aria-pressed',k===mode));
+}
+buttons.forEach((b,k)=>b.onclick=()=>{mode=k;display()});
+modes.forEach((b,k)=>b.onclick=()=>split([100,50,0][k]));
+camera.onchange=display;
+el('zoom').onclick=()=>el('zoom').setAttribute('aria-pressed',stage.classList.toggle('zoom'));
+el('wipe').oninput=e=>split(+e.target.value);
+split(50);display();
+</script>
+</html>

@@ -1,8 +1,8 @@
 // Native WebGPU 2-pass linear-HDR planar reflection about y = 0:
 // Pass 1: half-res rgba16float render pass cleared to (0,0,0,0) with Lengyel Reversed-Z oblique near plane.
 // Pass 2: shared compute mipmap pyramid (encoded in the frame's shared mipgen compute pass).
-import { mat4, vec3 } from '@gelatin/engine/core';
-import { extractFrustumPlanesRZ, aabbInFrustum } from './frustum.js';
+import { mat4 } from '@gelatin/engine/core';
+import { extractFrustumPlanesRZ } from './frustum.js';
 
 // WebGPU Y-down clip [-1,1] -> UV [0,1] (column-major)
 const CLIP_TO_UV_WEBGPU = new Float32Array([
@@ -13,18 +13,18 @@ const CLIP_TO_UV_WEBGPU = new Float32Array([
 ]);
 
 /** Exact Lengyel (2005) oblique near-plane matrix for Reversed-Z ([1, 0] depth, keeping dot(n,P)+d >= 0). */
-export function applyObliqueNearReversedZ(proj, view, planeWorld) {
+export function applyObliqueNearReversedZ(proj, view, planeWorld, out = new Float32Array(16), inverse = new Float32Array(16)) {
+  out.set(proj);
   const [nx, ny, nz, nd] = planeWorld;
   const nLen = Math.hypot(nx, ny, nz);
-  if (!(nLen > 1e-6)) return Float32Array.from(proj);
+  if (!(nLen > 1e-6)) return out;
   const ux = nx / nLen, uy = ny / nLen, uz = nz / nLen, d = nd / nLen;
   const cx = view[0] * ux + view[4] * uy + view[8] * uz;
   const cy = view[1] * ux + view[5] * uy + view[9] * uz;
   const cz = view[2] * ux + view[6] * uy + view[10] * uz;
   const cw = d - (cx * view[12] + cy * view[13] + cz * view[14]);
 
-  const out = Float32Array.from(proj);
-  const invP = mat4.invert(out, new Float32Array(16));
+  const invP = mat4.invert(out, inverse);
   const asNear = cw <= 0;
   const qx = cx < 0 ? -1 : 1;
   const qy = cy < 0 ? -1 : 1;
@@ -82,6 +82,12 @@ export class PlanarReflection {
     this.reflView = new Float32Array(16);
     this.reflEye = new Float32Array(3);
     this._proj = new Float32Array(16);
+    this._oblique = new Float32Array(16);
+    this._inverse = new Float32Array(16);
+    this._plane = [0, 1, 0, 0];
+    this._mirroredEye = [0, 0, 0];
+    this._mirroredTarget = [0, 0, 0];
+    this._mirroredUp = [0, -1, 0];
     this._vp = new Float32Array(16);
 
     // Uniform buffer holding reflected camera matrices for terrain/rocks/floaters reflection pass (144 B)
@@ -93,12 +99,21 @@ export class PlanarReflection {
     this.version = 0;
   }
 
+  _releaseTargets() {
+    this.colorTex?.destroy();
+    this.depthTex?.destroy();
+    this.colorTex = this.depthTex = null;
+    this.colorView = this.mip0View = this.depthView = null;
+    this.activeView = this.emptyView;
+    this._mipPlan = [];
+    this._needsMips = this.active = false;
+  }
+
   setSize(w, h) {
     const rw = Math.max(1, Math.floor(w * this.scale));
     const rh = Math.max(1, Math.floor(h * this.scale));
     if (rw === this.width && rh === this.height && this.colorTex) return;
-    this.colorTex?.destroy();
-    this.depthTex?.destroy();
+    this._releaseTargets();
     this.width = rw;
     this.height = rh;
     this.mipCount = Math.min(7, Math.floor(Math.log2(Math.max(rw, rh))) + 1);
@@ -122,8 +137,8 @@ export class PlanarReflection {
     this.version++;
   }
 
-  /** Compute reflected camera matrices + encode linear-HDR reflection pass (skips pass + mips if world AABB is outside reflected frustum!). */
-  encodeRender(encoder, camState, enabled, drawCallback, worldAabb = null, timer = null) {
+  /** Skip the reflection and its mips when the reflected view contains only sky. */
+  encodeRender(encoder, camState, enabled, drawCallback, visible = null, timer = null) {
     if (!enabled || !this.colorTex || camState.eye[1] <= 0.02) {
       this.active = false;
       this.activeView = this.emptyView;
@@ -132,16 +147,18 @@ export class PlanarReflection {
     }
     const eye = camState.eye;
     const target = camState.target;
-    const up = camState.up ?? [0, 1, 0];
+    const up = camState.up;
 
     // Mirror eye, target, and camera up about y = 0
-    const rEye = [eye[0], -eye[1], eye[2]];
-    const rTarget = [target[0], -target[1], target[2]];
-    // Compute true camera basis up vector before reflecting
-    const fwd = vec3.normalize(vec3.sub(target, eye));
-    const right = vec3.normalize(vec3.cross(fwd, up));
-    const trueUp = vec3.cross(right, fwd);
-    const rUp = [trueUp[0], -trueUp[1], trueUp[2]];
+    const rEye = this._mirroredEye, rTarget = this._mirroredTarget;
+    rEye[0] = eye[0]; rEye[1] = -eye[1]; rEye[2] = eye[2];
+    rTarget[0] = target[0]; rTarget[1] = -target[1]; rTarget[2] = target[2];
+    // lookAt orthogonalises the supplied up vector. Reflect it directly
+    // and avoid constructing a second camera basis and five transient arrays.
+    const rUp = this._mirroredUp;
+    rUp[0] = up ? up[0] : 0;
+    rUp[1] = up ? -up[1] : -1;
+    rUp[2] = up ? up[2] : 0;
 
     mat4.lookAt(rEye, rTarget, rUp, this.reflView);
     const aspect = camState.aspect ?? (this.width / Math.max(1, this.height));
@@ -154,9 +171,9 @@ export class PlanarReflection {
     mat4.multiply(this._proj, this.reflView, this._vp);
 
     // Cull entire reflection pass + 6 mip dispatches when no above-water geometry lies inside reflected frustum!
-    if (worldAabb) {
+    if (visible) {
       extractFrustumPlanesRZ(this._vp, this._planes);
-      if (!aabbInFrustum(this._planes, worldAabb[0], worldAabb[1], worldAabb[2], worldAabb[3], worldAabb[4], worldAabb[5])) {
+      if (!visible(this._planes)) {
         this.active = false;
         this.activeView = this.emptyView;
         this._needsMips = false;
@@ -167,7 +184,7 @@ export class PlanarReflection {
     mat4.multiply(CLIP_TO_UV_WEBGPU, this._vp, this.textureMatrix);
 
     // Lengyel Reversed-Z oblique near plane at y = 0 (keep y >= 0)
-    const obProj = applyObliqueNearReversedZ(this._proj, this.reflView, [0, 1, 0, 0]);
+    const obProj = applyObliqueNearReversedZ(this._proj, this.reflView, this._plane, this._oblique, this._inverse);
     mat4.multiply(obProj, this.reflView, this.reflViewProj);
     this.reflEye.set(rEye);
 
@@ -192,7 +209,11 @@ export class PlanarReflection {
         depthStoreOp: 'discard',
       },
     });
-    drawCallback(pass, this.camBuf, this._vp);
+    // A grazing view can leave the ordinary projection in place. Only
+    // discard submerged triangles on the CPU when the plane is installed.
+    const seaClip = obProj[2] !== this._proj[2] || obProj[6] !== this._proj[6] ||
+      obProj[10] !== this._proj[10] || obProj[14] !== this._proj[14];
+    drawCallback(pass, this.camBuf, this._vp, seaClip);
     pass.end();
 
     this.active = true;
@@ -208,8 +229,7 @@ export class PlanarReflection {
   }
 
   dispose() {
-    this.colorTex?.destroy();
-    this.depthTex?.destroy();
+    this._releaseTargets();
     this.emptyTex.destroy();
     this.camBuf.destroy();
   }

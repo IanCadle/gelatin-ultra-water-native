@@ -51,7 +51,7 @@ const MS_RES_F: f32 = ${MS_RES}.0;
 struct AtmoUniforms {
   rayleighIllum: vec4f, // xyz = rayleigh, w = sunIllum
   ozoneSunMu: vec4f,    // xyz = ozone, w = sunMu
-  mieParams: vec4f,     // x = mieScattering, y = mieExtinction, z = cloudCoverage, w = 0
+  mieParams: vec4f,     // x = mieScattering, y = mieExtinction, z = cloudCoverage, w = first sky cube row
   sunDir: vec4f,        // xyz = sunDir
   sunColor: vec4f,      // xyz = sunColor
 };
@@ -340,14 +340,24 @@ export class Atmosphere {
     });
   }
 
-  encode(pass) {
-    pass.setPipeline(this.transPipe);
-    pass.setBindGroup(0, this.transBg);
-    pass.dispatchWorkgroups(Math.ceil(TRANS_W / 8), Math.ceil(TRANS_H / 8), 1);
+  encode(pass, params) {
+    // Both tables integrate all ray and sun angles. Only the scattering
+    // medium can change their values when the tour cuts to another scene.
+    const { turbidity, rayleigh, elevation, sunIntensity } = params ?? {};
+    const prior = this._cached;
+    if (!params || !prior || prior.turbidity !== turbidity || prior.rayleigh !== rayleigh) {
+      pass.setPipeline(this.transPipe);
+      pass.setBindGroup(0, this.transBg);
+      pass.dispatchWorkgroups(Math.ceil(TRANS_W / 8), Math.ceil(TRANS_H / 8), 1);
 
-    pass.setPipeline(this.msPipe);
-    pass.setBindGroup(0, this.msBg);
-    pass.dispatchWorkgroups(Math.ceil(MS_RES / 8), Math.ceil(MS_RES / 8), 1);
+      pass.setPipeline(this.msPipe);
+      pass.setBindGroup(0, this.msBg);
+      pass.dispatchWorkgroups(Math.ceil(MS_RES / 8), Math.ceil(MS_RES / 8), 1);
+    } else if (prior.elevation === elevation && prior.sunIntensity === sunIntensity) {
+      // Sky view stores relative azimuth. The cube handles clouds and bearing.
+      return;
+    }
+    this._cached = params ? { turbidity, rayleigh, elevation, sunIntensity } : null;
 
     pass.setPipeline(this.skyPipe);
     pass.setBindGroup(0, this.skyBg);

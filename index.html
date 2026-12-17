@@ -2,48 +2,147 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Gelatin Water</title>
-  <style>
-    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-    canvas { display: block; width: 100%; height: 100%; }
-    #perf {
-      position: fixed; left: 8px; top: 8px; width: max-content; min-width: 250px; box-sizing: border-box; padding: 10px 12px;
-      font: 12px/1.35 system-ui, sans-serif; color: #e8f4ff; background: rgba(6, 10, 14, 0.6); border-radius: 8px;
-    }
-    #pGpu { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #pSpec { font-size: 11px; opacity: 0.6; }
-    .pRow { display: flex; align-items: baseline; gap: 4px; margin-top: 2px; }
-    #pFps { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
-    .pRow > i { font-style: normal; font-weight: 700; color: #2cc9ff; }
-    .pRow > span { margin-left: auto; text-align: right; font-size: 11px; font-variant-numeric: tabular-nums; }
-    #pMode { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: 2px; color: #2cc9ff; }
-    #perf canvas { width: 100%; height: 24px; margin: 2px 0 8px; }
-    #perf button {
-      display: block; width: 100%; padding: 6px; border: 0; border-radius: 5px; cursor: pointer;
-      font: 600 12px system-ui, sans-serif; color: #071018; background: #2cc9ff;
-    }
-    #pUncap.on { color: #ebebeb; background: #424242; }
-    #perf #pBench { margin-top: 6px; color: #2cc9ff; background: none; box-shadow: inset 0 0 0 1px #2cc9ff; }
-    #pBench:disabled { opacity: 0.5; cursor: default; }
-    #hud { margin-top: 8px; font: 10px/1.35 ui-monospace, Consolas, monospace; white-space: pre; opacity: 0.75; }
-    #hud:empty { display: none; }
-    /* phones (class set by main.js): smaller, and down at the bottom, clear of the settings panel */
-    .mobile #perf { top: auto; bottom: 8px; min-width: 190px; padding: 8px 10px; font-size: 10px; }
-    .mobile #pFps { font-size: 26px; }
-    .mobile #hud { font-size: 8px; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#081b29" />
+  <title>Ultra Water · Gelatin</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23082436'/%3E%3Cpath d='M4 17Q10 17 14 11T28 9M4 23Q11 23 16 17T28 15' fill='none' stroke='%2394efff' stroke-width='3'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/showcase.css" />
 </head>
 <body>
-  <div id="perf">
-    <div id="pGpu"></div>
-    <div id="pSpec"></div>
-    <div class="pRow"><b id="pFps">–</b><i>FPS</i><span><em id="pMode">VSYNC</em><br><span id="pMs"></span></span></div>
-    <canvas id="pGraph" width="456" height="48"></canvas>
-    <button id="pUncap" type="button" title="Render frames back-to-back instead of once per display refresh, so the counter shows what this machine can do. The screen still updates at its own rate.">Uncap FPS</button>
-    <button id="pBench" type="button" title="Measure 300 moving frames with up to three in flight. GPU percentiles require WebGPU timestamps.">Run benchmark</button>
-    <div id="hud"></div>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="wave" viewBox="0 0 38 30">
+      <path d="M2 17c6 0 9-3 14-9C22 1 30 2 36 6c-7-1-10 2-10 5 0 4 5 6 10 5M2 23c8 0 13-4 17-10 0 7 8 11 17 9"/>
+    </symbol>
+  </svg>
+  <div id="startup" role="status">
+    <svg aria-hidden="true"><use href="#wave"/></svg>
+    <strong id="phase">Preparing the ocean…</strong>
+    <div id="startupError" hidden>
+      <p>Open this demo in a WebGPU browser with hardware acceleration enabled.</p>
+      <p id="startDetail"></p>
+      <a href="">Retry</a>
+    </div>
   </div>
+  <div id="showcase" hidden>
+    <header>
+      <button id="metrics" class="glass" aria-controls="perf" aria-expanded="false" title="Performance and benchmarks">
+        <span class="stat">
+          <b id="pTriangles">—</b>
+          <span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 15 14H1Zm0 0L6 9l9 5M6 9l-5 5"/></svg>
+            Triangles
+          </span>
+        </span>
+        <span class="stat">
+          <b id="pFps">—</b>
+          <span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8.5h3l2.2-6 3.6 11 2-5H15"/></svg>
+            FPS
+          </span>
+        </span>
+      </button>
+      <button id="picker" class="glass" aria-controls="scenes tuning" aria-expanded="false" title="Scene menu">
+        <span id="ordinal" aria-hidden="true"></span>
+        <span id="sceneName" aria-live="polite"></span>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 6h18M3 12h18M3 18h18"/>
+          <path d="m5 5 14 14M5 19 19 5"/>
+        </svg>
+      </button>
+    </header>
+    <section id="perf" class="drawer glass" aria-label="Performance" hidden>
+      <strong id="pGpu"></strong>
+      <div id="pSpec"></div>
+      <div class="pRow"><b id="pMode">VSYNC</b> <span id="pMs"></span></div>
+      <canvas id="pGraph" width="456" height="48" aria-label="Recent frames per second"></canvas>
+      <div class="pRow">
+        <button id="pUncap" title="Render frames as fast as the GPU allows. Display refresh stays the same.">Uncap FPS</button>
+        <button id="pBench" title="Measure 300 moving frames. GPU percentiles require WebGPU timestamps.">Run benchmark</button>
+      </div>
+      <div id="hud"></div>
+    </section>
+    <nav aria-label="Scene menu">
+      <section id="scenes" class="drawer glass" aria-label="Choose a scene" hidden>
+        <div class="menuTitle">
+          <h1><svg aria-hidden="true"><use href="#wave"/></svg>Gelatin <span aria-hidden="true">/</span> <b>Ultra Water</b></h1>
+          <button id="settings" class="icon" aria-controls="tuning" aria-expanded="false" aria-label="Scene settings" title="Scene settings">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
+            </svg>
+          </button>
+        </div>
+        <div id="sceneBar">
+          <button class="icon" id="previous" aria-label="Previous scene" aria-keyshortcuts="ArrowLeft" title="Previous scene (Left arrow)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>
+          </button>
+          <button id="tour" aria-pressed="false" aria-label="Play tour">
+            <svg viewBox="0 0 18 18" aria-hidden="true">
+              <path d="M4 3a1 1 0 0 1 1.5-.86l10 6a1 1 0 0 1 0 1.72l-10 6A1 1 0 0 1 4 15Z"/>
+              <rect x="3" y="3" width="12" height="12" rx="2"/>
+            </svg>
+            <span>Play tour</span>
+          </button>
+          <button class="icon" id="track" aria-label="Follow camera" aria-pressed="false" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4"/>
+              <circle cx="12" cy="12" r="4"/>
+            </svg>
+          </button>
+          <button class="icon" id="next" aria-label="Next scene" aria-keyshortcuts="ArrowRight" title="Next scene (Right arrow)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6"/></svg>
+          </button>
+        </div>
+        <div id="waterColours" hidden>
+          <div class="paletteTitle">
+            <span id="paletteName">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 2C10 5 5 10 5 15a7 7 0 0 0 14 0c0-5-5-10-7-13ZM9 15a3 3 0 0 0 3 3"/>
+              </svg>
+              Water colour
+            </span>
+            <span id="presetLabel"></span>
+          </div>
+          <div id="swatches" role="radiogroup" aria-labelledby="paletteName"></div>
+        </div>
+        <div id="sceneList"></div>
+        <div class="guidance">
+          <div id="moveHint">
+            <div class="keys">WASD to move · Hold Shift for speed</div>
+            <div class="touch">Move with the thumbstick</div>
+          </div>
+          <div id="driveHint" hidden>
+            <div class="keys">W / S for speed · A / D to steer</div>
+            <div class="touch">Steer the jet ski with the thumbstick</div>
+            Drag to release the camera
+          </div>
+          <div class="keys">Drag to orbit · Scroll to zoom · H to hide</div>
+          <div class="touch">Drag to orbit · Pinch to zoom</div>
+        </div>
+      </section>
+      <section id="tuning" class="drawer glass" aria-label="Scene settings" hidden>
+        <div class="menuTitle">
+          <button id="backToScenes" aria-controls="scenes">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6"/></svg>
+            Scene menu
+          </button>
+        </div>
+      </section>
+    </nav>
+  </div>
+  <script>
+    // Keep boot failures visible even when the WebGPU module itself cannot load.
+    const startup = document.getElementById('startup');
+    function failed(error) {
+      if (!startup.isConnected || !document.getElementById('startupError').hidden) return;
+      document.getElementById('phase').textContent = 'Ultra Water could not start';
+      document.getElementById('startDetail').textContent = String(error?.message || error || '').slice(0, 300);
+      document.getElementById('startupError').hidden = false;
+    }
+    window.addEventListener('error', e => {
+      if (e.message || e.target instanceof HTMLScriptElement) failed(e.error || e.message);
+    }, true);
+    window.addEventListener('unhandledrejection', e => failed(e.reason));
+  </script>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

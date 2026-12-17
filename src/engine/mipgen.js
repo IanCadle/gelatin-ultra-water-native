@@ -120,22 +120,17 @@ fn w2_calc(w1: u32) -> u32 { return max(w1 >> 2u, 1u); }
 // Single-step arbitrary-size 2D bilinear mip downsampler (handles NPOT planar reflection cleanly).
 function buildNpotMipWgsl(format) {
   return /* wgsl */`
-struct NpotMipInfo {
-  dstW: u32,
-  dstH: u32,
-  pad0: u32,
-  pad1: u32,
-};
-
-@group(0) @binding(0) var<uniform> u_npot: NpotMipInfo;
-@group(0) @binding(1) var srcTex: texture_2d<f32>;
-@group(0) @binding(2) var srcSmp: sampler;
-@group(0) @binding(3) var dstTex: texture_storage_2d<${format}, write>;
+@group(0) @binding(0) var srcTex: texture_2d<f32>;
+@group(0) @binding(1) var srcSmp: sampler;
+@group(0) @binding(2) var dstTex: texture_storage_2d<${format}, write>;
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_mip_npot(@builtin(global_invocation_id) gid: vec3u) {
-  if (gid.x >= u_npot.dstW || gid.y >= u_npot.dstH) { return; }
-  let uv = (vec2f(gid.xy) + 0.5) / vec2f(f32(u_npot.dstW), f32(u_npot.dstH));
+  // Each view spans exactly one mip. Query it directly so resolution
+  // changes never allocate or upload a per-level dimensions buffer.
+  let size = textureDimensions(dstTex);
+  if (any(gid.xy >= size)) { return; }
+  let uv = (vec2f(gid.xy) + 0.5) / vec2f(size);
   let c = textureSampleLevel(srcTex, srcSmp, uv, 0.0);
   textureStore(dstTex, vec2i(gid.xy), c);
 }
@@ -190,10 +185,9 @@ export class MipGenerator {
       const code = format === 'rgba16float' ? MIP_NPOT_F16_WGSL : buildNpotMipWgsl(format);
       const bgl = this.device.createBindGroupLayout({
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format, viewDimension: '2d' } },
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '2d' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format, viewDimension: '2d' } },
         ],
       });
       const pipeline = this.device.createComputePipeline({
@@ -265,16 +259,12 @@ export class MipGenerator {
     for (let m = 1; m < mipLevelCount; m++) {
       const dstW = Math.max(1, width >> m);
       const dstH = Math.max(1, height >> m);
-      const buf = this.device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      this.device.queue.writeBuffer(buf, 0, new Uint32Array([dstW, dstH, 0, 0]));
-      this._buffers.push(buf);
       const bg = this.device.createBindGroup({
         layout: bgl,
         entries: [
-          { binding: 0, resource: { buffer: buf } },
-          { binding: 1, resource: texture.createView({ dimension: '2d', baseMipLevel: m - 1, mipLevelCount: 1 }) },
-          { binding: 2, resource: this.sampler },
-          { binding: 3, resource: texture.createView({ dimension: '2d', baseMipLevel: m, mipLevelCount: 1 }) },
+          { binding: 0, resource: texture.createView({ dimension: '2d', baseMipLevel: m - 1, mipLevelCount: 1 }) },
+          { binding: 1, resource: this.sampler },
+          { binding: 2, resource: texture.createView({ dimension: '2d', baseMipLevel: m, mipLevelCount: 1 }) },
         ],
       });
       steps.push({ pipeline, bg, wx: Math.ceil(dstW / 8), wy: Math.ceil(dstH / 8), wz: 1 });
@@ -287,8 +277,13 @@ export class MipGenerator {
   encode(pass, textureOrSteps) {
     const steps = Array.isArray(textureOrSteps) ? textureOrSteps : this._plans.get(textureOrSteps);
     if (!steps?.length) return;
+    // All levels normally share one pipeline. Keep support for concatenated plans.
+    let active;
     for (const s of steps) {
-      pass.setPipeline(s.pipeline);
+      if (s.pipeline !== active) {
+        active = s.pipeline;
+        pass.setPipeline(active);
+      }
       pass.setBindGroup(0, s.bg);
       pass.dispatchWorkgroups(s.wx, s.wy, s.wz);
     }

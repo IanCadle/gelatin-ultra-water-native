@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frame review · Gelatin Ultra Water</title>
+<style>
+  * { box-sizing:border-box }
+  body { background:#07151c; color:#eef7fa; margin:auto; max-width:1780px; padding:0 clamp(14px,3vw,52px) 60px; font:15px/1.5 system-ui,sans-serif }
+  header, nav, footer, h1 { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+  header { padding:20px 0 }
+  h1 { font-size:18px; margin:0 auto 0 0 }
+  h1 span, small, footer, th { color:#9eb6c0; font-weight:400 }
+  svg { fill:none; stroke:#89e7dd; stroke-width:2; width:34px }
+  a { color:#9ceee4; text-underline-offset:4px }
+  #photo { display:block; background:#041015 }
+  #photo img { width:100%; max-height:69vh; object-fit:contain; display:block; aspect-ratio:16/9; cursor:zoom-in }
+  #stage { position:relative; margin:auto; width:min(100%,122.66vh); overflow:hidden; --split:50% }
+  #wipe, #before, #split { position:absolute; inset:0; width:100%; height:100%; margin:0 }
+  #before { object-fit:contain; clip-path:inset(0 calc(100% - var(--split)) 0 0) }
+  #wipe::after { content:""; position:absolute; top:0; bottom:0; left:var(--split); width:2px; background:white; box-shadow:0 0 6px #001016; pointer-events:none }
+  #wipe span { position:absolute; top:12px; left:12px; font-size:13px; padding:3px 9px; border-radius:5px; background:#041015cf }
+  #wipe span+span { left:auto; right:12px }
+  #wipe b { position:absolute; top:50%; left:var(--split); transform:translate(-50%,-50%); border-radius:20px; padding:3px 8px; background:white; color:#07151c; font-size:19px }
+  #split { cursor:ew-resize; opacity:0; touch-action:pan-y }
+  #stage:has(#split:focus-visible) { outline:2px solid #9ceee4 }
+  #compare[aria-pressed=true] { color:#9ceee4; border-color:currentColor }
+  nav { padding:14px 0 12px }
+  select,button { color:inherit; font:inherit; padding:7px 12px; border-radius:7px; border:1px solid #36515c; background:#102833; cursor:pointer }
+  button:hover,select:hover { border-color:#9ceee4 }
+  #position { font-size:14px; margin-right:auto; font-variant-numeric:tabular-nums }
+  #strip { display:flex; overflow:auto; gap:9px; scrollbar-color:#36515c transparent; scrollbar-width:thin; padding-bottom:8px }
+  #strip button { background:none; padding:3px; border:2px solid transparent; font-size:12px; text-align:left; white-space:nowrap; color:#b7cbd2 }
+  #strip img { display:block; width:127px; aspect-ratio:16/9; margin-bottom:5px; border-radius:3px }
+  #strip button[aria-pressed=true] { border-color:#8ee8dd; color:white }
+  footer { margin-top:10px; font-size:13px; justify-content:space-between }
+  h2 { margin:0; font-size:21px }
+  #timings { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 15px; padding-top:32px }
+  #coverage { color:#9ceee4; font-weight:600 }
+  #sample { display:block; margin-top:4px; font-size:14px }
+  #budget { margin:7px 0 10px; color:#c6dae2; font-size:14px }
+  #metrics { overflow-x:auto; scrollbar-color:#36515c transparent }
+  #metrics table { margin:0; min-width:790px; font-size:14px; white-space:nowrap }
+  #metrics td, #metrics th { padding:7px 10px }
+  #metrics :is(td,th):first-child { position:sticky; left:0; background:#07151c }
+  #metrics tr.active td:first-child { background:#0e2730 }
+  #metrics :is(td,th):nth-child(-n+3) { text-align:left }
+  #metrics .within { color:#8ee8cb }
+  #metrics .below { color:#ffad94 }
+  #metrics .tail { color:#f9d486 }
+  #metrics .incomplete { color:#a8bfcc }
+  details { margin:16px 0; padding:10px 14px; border:1px solid #25404a; border-radius:8px }
+  #playback div { overflow-x:auto }
+  #playback td:first-child { white-space:nowrap }
+  #playback .late { color:#ffad94 }
+  summary { cursor:pointer; color:#9ceee4; font-variant-numeric:tabular-nums }
+  table { font-variant-numeric:tabular-nums; border-collapse:collapse; width:100%; margin-top:15px }
+  td, th { text-align:right; padding:9px; border-bottom:1px solid #25404a }
+  td:first-child,th:first-child { text-align:left }
+  tr.active { color:#90eee3; background:#0e2730 }
+  :focus-visible { outline:2px solid white; outline-offset:-2px }
+  @media(max-width:550px) { #position { width:100%; order:1 } header { padding:14px 0 } h1 { font-size:16px } nav { gap:7px } select { margin-right:auto } }
+</style>
+<header>
+  <h1><svg viewBox="0 0 38 30" aria-hidden="true"><path d="M2 17c6 0 9-3 14-9C22 1 30 2 36 6c-7-1-10 2-10 5 0 4 5 6 10 5M2 23c8 0 13-4 17-10 0 7 8 11 17 9"/></svg>Gelatin <span>Ultra Water</span></h1>
+  <a href="#timings">Timings</a><a id="live">Play scene ↗</a>
+</header>
+<main>
+  <div id="stage">
+    <a id="photo" title="Open original PNG"><img id="frame" alt=""></a>
+    <div id="wipe" hidden>
+      <img id="before" alt="Previous build">
+      <span>Before</span><span>Now</span><b aria-hidden="true">↔</b>
+      <input type="range" id="split" aria-label="Percentage of the previous frame visible" value="50">
+    </div>
+  </div>
+  <nav aria-label="Frame controls">
+    <select id="scene" aria-label="Choose a scene"></select><span id="position" aria-live="polite"></span>
+    <button id="compare" aria-pressed="false" hidden>Compare</button>
+    <button id="prev" aria-label="Previous frame">←</button><button id="next" aria-label="Next frame">→</button>
+  </nav>
+  <div id="strip" aria-label="Captured frames"></div>
+  <footer><span id="quality"></span><a id="original" download>Save PNG</a></footer>
+  <div id="timings">
+    <h2>Scene performance</h2><span id="coverage"></span>
+  </div>
+  <small id="sample"></small>
+  <details id="playback" hidden>
+    <summary id="pace"></summary>
+    <p id="arrival"></p>
+    <div>
+      <table aria-label="Browser playback timing">
+        <thead><tr><th>Playback</th><th>Intervals</th><th>Late timestamps</th><th>Late callbacks</th><th>Longest callback gap (ms)</th></tr></thead>
+        <tbody id="clocks"></tbody>
+      </table>
+    </div>
+    <small>The two clocks can flag the same gap. A gap counts as late above 1.5 times the median browser interval, capped at 25 ms for the extended playback test. Idle runs without drawing. A dash means the measurement is unavailable. These timings cannot confirm physical display refreshes.</small>
+  </details>
+  <p id="budget">Each run needs complete samples and must average at least 200 FPS with GPU p99 at or below 5 ms.
+    The 250 FPS target requires 4 ms or less at p99. “Pass with spikes” means some frames exceeded the time limit.</p>
+  <div id="metrics" role="region" aria-label="Scene timing results" tabindex="0">
+    <table aria-describedby="budget sample">
+      <thead><tr>
+        <th>Scene</th><th>200 FPS floor</th><th>250 FPS target</th><th>Slowest run<br>FPS</th><th>Worst GPU<br>p99 (ms)</th>
+        <th>Max GPU<br>time (ms)</th><th>Frames<br>over 5 ms</th><th>Frames<br>over 4 ms</th>
+        <th>Missing GPU<br>samples</th><th>Missed<br>water reads</th>
+      </tr></thead>
+      <tbody id="body"></tbody>
+    </table>
+  </div>
+  <small>Counts include all runs. A dash means the measurement is unavailable.</small>
+  <details id="memory" hidden>
+    <summary id="allocation"></summary>
+    <small id="growth"></small>
+    <table>
+      <thead><tr><th>Largest tracked allocations</th><th>MiB</th></tr></thead>
+      <tbody id="labels"></tbody>
+    </table>
+  </details>
+</main>
+<script type="application/json" id="data">/*DATA*/</script>
+<script type="module">
+  const { shots, rows, build, adapter, runs, frames, full, baseline, pair, memory, playback } = JSON.parse(document.getElementById('data').textContent);
+  const byId = id => document.getElementById(id);
+  if (playback) {
+    const p = playback;
+    byId('playback').hidden = false;
+    const late = p.rows.filter(row => row[2] > 0 || row[3] > 0).map(row => row[0]);
+    const partial = p.rows.some(row => row[2] == null || row[3] == null);
+    const total = p.rows.reduce((n, row) => n + row[1], 0);
+    const headline = ['Playback', total + ' intervals'];
+    if (late.length) {
+      headline.push('Late in ' + late.join(', '));
+      byId('pace').className = 'late';
+    }
+    if (partial) headline.push('Incomplete timing');
+    if (!late.length && !partial) headline.push('No late timestamps or callbacks recorded');
+    byId('pace').textContent = headline.join('  ·  ');
+    byId('arrival').textContent = 'Beach walk ran for ' + p.seconds.toFixed() + ' s at ' +
+      (1000 / p.median).toFixed() + ' Hz. Callback arrivals were ' +
+      p.p99.toFixed(2) + ' ms apart at p99. The longest gap was ' + p.longest.toFixed(2) + ' ms. ' +
+      p.cpuOver + ' CPU frames exceeded 5 ms. Missed water samples totaled ' + p.missed + '.';
+    for (const values of p.rows) {
+      const row = byId('clocks').insertRow();
+      values.forEach((value, i) => {
+        const cell = row.insertCell();
+        cell.textContent = value == null ? '—' : i === 4 ? value.toFixed(2) : String(value);
+        if ((i === 2 || i === 3) && value > 0) cell.className = 'late';
+      });
+    }
+  }
+  if (memory) {
+    byId('memory').hidden = false;
+    byId('allocation').textContent = 'VRAM  ·  ' + memory.live.toFixed(1) + ' MiB live  ·  ' +
+      memory.peak.toFixed(1) + ' MiB peak  ·  ' + memory.limit + ' MiB budget';
+    byId('growth').textContent = 'Zero growth over ' + memory.switches +
+      ' scene switches and ' + memory.presets + ' preset switches after warmup. Gelatin tracks texture and buffer sizes. Driver overhead is excluded.';
+    for (const [label, size] of memory.largest) {
+      const row = byId('labels').insertRow();
+      row.insertCell().textContent = label;
+      row.insertCell().textContent = size.toFixed(2);
+    }
+  }
+  const strip = byId('strip'), scene = byId('scene'), body = byId('body');
+  const params = new URLSearchParams(location.search);
+  const compare = byId('compare'), wipe = byId('wipe'), split = byId('split');
+  const quality = '1920 × 1080  ·  4× MSAA  ·  ' + adapter + '  ·  ';
+  const before = byId('before');
+  let wantsCompare = params.has('compare');
+  function compareFrames() {
+    const shot = shots[current];
+    compare.hidden = !shot.comparable;
+    const enabled = wantsCompare && shot.comparable;
+    compare.setAttribute('aria-pressed', enabled);
+    wipe.hidden = !enabled;
+    byId('photo').tabIndex = enabled ? -1 : 0;
+    byId('quality').textContent = quality + (enabled ? baseline + ' → ' : '') + build;
+    if (enabled) before.src = 'stills/' + pair.from + '/' + shot.file;
+    else before.removeAttribute('src');
+  }
+  compare.onclick = () => {
+    wantsCompare = !wantsCompare;
+    compareFrames();
+  };
+  before.onerror = () => {
+    if (wipe.hidden) return;
+    shots[current].comparable = false;
+    compareFrames();
+  };
+  split.oninput = () => {
+    byId('stage').style.setProperty('--split', split.value + '%');
+    const [left, right] = wipe.querySelectorAll('span');
+    left.hidden = split.valueAsNumber < 18;
+    right.hidden = split.valueAsNumber > 82;
+  };
+  byId('sample').textContent = (full ? 'Full suite' : 'Quick check · preliminary') + '  ·  ' +
+    runs + ' × ' + frames + ' frames per scene  ·  Uncapped WebGPU  ·  ' + build;
+  const labels = { within: 'Pass', tail: 'Pass with spikes', below: 'Below', incomplete: 'Incomplete' };
+  const metric = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : '—';
+  const ms = value => value > 5 && value < 5.0005 ? '>5.000'
+    : value > 4 && value < 4.0005 ? '>4.000' : metric(value, 3);
+  const rate = value => value >= 199.95 && value < 200 ? '<200'
+    : value >= 249.95 && value < 250 ? '<250' : metric(value, 1);
+  const passed = state => state === 'within' || state === 'tail';
+  let floors = 0, targets = 0, spikes = 0;
+  for (const [view, fps, p99, stats = {}] of rows) {
+    const { state = 'incomplete', floor = 'incomplete', max, over, over5, missing, water } = stats;
+    if (passed(floor)) floors++;
+    if (passed(state)) targets++;
+    if (floor === 'tail') spikes++;
+    const tr = body.insertRow();
+    const cell = (text, style = '') => {
+      const td = tr.insertCell();
+      td.textContent = text;
+      td.className = style;
+    };
+    cell(view);
+    cell(labels[floor], floor);
+    cell(labels[state], state);
+    cell(rate(fps), Number.isFinite(fps) && fps < 200 ? 'below' : '');
+    cell(ms(p99), p99 > 5 ? 'below' : '');
+    cell(ms(max), max > 5 ? 'tail' : '');
+    cell(metric(over5, 0), over5 > 0 ? 'tail' : '');
+    cell(metric(over, 0), over > 0 ? 'tail' : '');
+    cell(metric(missing, 0), missing > 0 ? 'below' : '');
+    cell(metric(water, 0), water > 0 ? 'below' : '');
+  }
+  byId('coverage').textContent = (full ? '' : 'Preliminary  ·  ') +
+    floors + ' of ' + rows.length + ' meet 200 FPS' + (spikes ? ' (' + spikes + ' with spikes)' : '') +
+    '  ·  ' + targets + ' of ' + rows.length + ' meet 250 FPS';
+  for (const view of new Set(shots.map(s => s.view))) scene.add(new Option(view, view));
+  const buttons = shots.map(({file, view, elapsed}, i) => {
+    const button = document.createElement('button'), img = new Image();
+    img.src = pair ? 'stills/' + pair.to + '/' + file : 'stills/' + file + '?' + build;
+    img.alt = '';
+    button.append(img, view + ' · ' + elapsed.toFixed(1) + ' s');
+    button.onclick = () => show(i);
+    strip.append(button);
+    return button;
+  });
+  let current;
+  function show(index) {
+    current = (index + shots.length) % shots.length;
+    const { view, elapsed } = shots[current];
+    const active = buttons[current];
+    scene.value = view;
+    byId('frame').alt = view + ' at ' + elapsed.toFixed(2) + ' seconds';
+    byId('photo').href = byId('original').href = byId('frame').src = active.firstChild.src;
+    compareFrames();
+    byId('live').href = 'Ultra-Water.html?view=' + encodeURIComponent(view);
+    byId('position').textContent = 'Frame ' + (current + 1) + ' / ' + shots.length + '  ·  ' + elapsed.toFixed(2) + ' s';
+    for (const b of buttons) b.setAttribute('aria-pressed', b === active);
+    rows.forEach(([name], i) => body.rows[i].classList.toggle('active', name === view));
+    strip.scrollLeft = active.offsetLeft - strip.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+  }
+  scene.onchange = () => show(shots.findIndex(s => s.view === scene.value));
+  byId('prev').onclick = () => show(current - 1);
+  byId('next').onclick = () => show(current + 1);
+  document.onkeydown = e => {
+    if (e.target === scene || e.target === split || e.target === byId('metrics') || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      show(current + (e.key === 'ArrowLeft' ? -1 : 1));
+    }
+  };
+  const start = shots.findIndex(s => s.file === params.get('frame') || s.view === params.get('view'));
+  show(Math.max(0, start));
+</script>
+</html>

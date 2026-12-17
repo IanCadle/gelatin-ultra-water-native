@@ -16,7 +16,13 @@
   </svg>
   <div id="startup" role="status">
     <svg aria-hidden="true"><use href="#wave"/></svg>
-    <strong id="phase">Preparing the ocean…</strong>
+    <strong id="phase">Initializing WebGPU…</strong>
+    <div id="bootProgress">
+      <div id="bootBar" role="progressbar" aria-label="Loading Ultra Water" aria-valuemin="0" aria-valuemax="100" aria-valuenow="4">
+        <div id="bootBarFill"></div>
+      </div>
+      <div id="bootMeta"><span id="bootNote">Generating 100% procedural coast &amp; ocean</span><span id="bootPct">4%</span></div>
+    </div>
     <div id="startupError" hidden>
       <p>Open this demo in a WebGPU browser with hardware acceleration enabled.</p>
       <p id="startDetail"></p>
@@ -135,6 +141,8 @@
     function failed(error) {
       if (!startup.isConnected || !document.getElementById('startupError').hidden) return;
       document.getElementById('phase').textContent = 'Ultra Water could not start';
+      const bp = document.getElementById('bootProgress');
+      if (bp) bp.hidden = true;
       document.getElementById('startDetail').textContent = String(error?.message || error || '').slice(0, 300);
       document.getElementById('startupError').hidden = false;
     }

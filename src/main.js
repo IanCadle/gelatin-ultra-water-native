@@ -72,6 +72,22 @@ function hexToLinear(hex, out = [0, 0, 0]) {
 
 // --- Profile detection (?mobile / ?desktop override) --------------------------------
 const args = new URLSearchParams(location.search);
+const showBootPaint = !args.has('suite') && !args.has('profile') && !args.has('capture') && !args.has('memoryCheck');
+const _phaseEl = document.getElementById('phase');
+const _bootBarEl = document.getElementById('bootBar');
+const _bootFillEl = document.getElementById('bootBarFill');
+const _bootPctEl = document.getElementById('bootPct');
+function setBootProgress(pct, label, paint = false) {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  if (_phaseEl && label) _phaseEl.textContent = label;
+  if (_bootBarEl) _bootBarEl.setAttribute('aria-valuenow', String(clamped));
+  if (_bootFillEl) _bootFillEl.style.width = `${clamped}%`;
+  if (_bootPctEl) _bootPctEl.textContent = `${clamped}%`;
+  if (paint && showBootPaint && typeof requestAnimationFrame === 'function') {
+    return new Promise(resolve => requestAnimationFrame(() => resolve()));
+  }
+}
+await setBootProgress(8, 'Mounting WebGPU viewer…', true);
 const mobile = args.has('mobile') || (!args.has('desktop') && matchMedia('(pointer: coarse)').matches);
 const profiling = (args.has('profile') || args.has('suite')) && !args.has('noGpuTimer');
 const quality = args.has('speed')
@@ -163,6 +179,7 @@ const sharedBuf = device.createBuffer({
 const sharedF32 = new Float32Array(WATER_SHARED_FLOATS);
 
 // --- World subsystems (100% pure native WebGPU) -------------------------------------
+await setBootProgress(16, 'Compiling sky & ocean shaders…', true);
 const shoreBake = bakeShoreMapAsync(device, islandHeight, 1800, 512, heroRock);
 // Compile the optional Gelatin meshlet kernel in parallel with the shore
 // worker and sky setup. The engine's JS builder handles unsupported hosts.
@@ -174,10 +191,13 @@ const tex = bakeWaterTextures(device, mipgen, 512);
 const ocean = new OceanSim(device, mipgen, defaultOceanParams(), { radix: args.has('radix2') ? 2 : 4 });
 const caustics = new WaveCaustics(device, ocean, mipgen, samplers);
 const shadows = new ShadowMaps(device, mobile ? 2048 : 4096, 1024);
+await setBootProgress(32, 'Baking shoreline & WASM meshlets…', true);
 const shore = await shoreBake;
 await meshletReady;
+await setBootProgress(48, 'Generating procedural coast & cliffs…', true);
 const terrain = new TerrainSystem(device, sharedBuf, shore, sky, caustics, shadows, samplers, quality.msaa, tex.sand, tex.strata, tex.shingle);
 let river, falls;
+await setBootProgress(68, 'Building surf, reef & post-FX…', true);
 const shoal = createShoal(device, sharedBuf, quality.msaa, caustics, samplers);
 const coastMemory = new CoastalMemory(device, sharedBuf, shore, samplers, islandHeight, terrain.shoreRocks);
 coastMemory.enabled = !args.has('noContact');
@@ -1411,11 +1431,13 @@ const desktopBoot = !mobile && !suite && !args.has('profile') && !args.has('memo
 const warmValley = desktopBoot && (args.has('tour') || !isInland(inspection[initialView] ?? initialView));
 let warmReadback;
 if (warmValley) {
+  await setBootProgress(82, 'Warming river, valley & waterfall…', true);
   selectView('Waterfall');
   warmReadback = renderFrame(0);
 }
 // Reset simulation and exposure, then submit the requested view in the
 // same turn so the browser never presents the warm-up frame by itself.
+await setBootProgress(94, 'Rendering first frame…', true);
 selectView(initialView);
 if (args.has('tour') && !suite) toggleTour();
 const firstReadback = renderFrame(0);
@@ -1423,6 +1445,7 @@ benchmark.noteBoot();
 // An inland start has no water readback. Wait for Gelatin's completion
 // fence even then so the cover cannot expose an unfinished first frame.
 if (desktopBoot) await retireFrame(timer.submitted(), firstReadback, warmReadback);
+setBootProgress(100, 'Ready');
 showcase.ready();
 last = lastHud = performance.now();
 if (args.has('memoryCheck')) {

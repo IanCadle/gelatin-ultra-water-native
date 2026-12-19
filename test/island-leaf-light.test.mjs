@@ -39,6 +39,7 @@ test('only grove transitions and single-sampled foliage use cutouts, only multis
         assert.equal(pipe.vertex.constants.SURFACE,tree||mode===11?3:mode);
         assert.equal(pipe.fragment.entryPoint,tree?
           (mode===9?'fs_sprays':'fs_crown')+(samples===1?'_single':''):mode===11?'fs_grove_transition':'fs_terrain');
+        if(mode===10)assert.deepEqual(pipe.fragment.constants,{COAST_MIRROR:Number(mirror)});
         assert.equal(pipe.depthStencil.depthWriteEnabled,true);
       }
     }

@@ -68,6 +68,8 @@ export function transform(source,id){
   // Only the rainforest needs coverage masks. Traditional palms/ferns
   // keep the ordinary early-depth path. 9 and 10 are pipeline keys only.
   edit('const constants = { SURFACE: mode,','const constants = { SURFACE: mode===9||mode===10?3:mode,');
+  edit('constants: { ...constants, COAST_BED: Number(submerged) }',
+    'constants: mode===10 ? { COAST_MIRROR: constants.COAST_MIRROR } : { ...constants, COAST_BED: Number(submerged) }');
   edit("mode===3 ? (msaa>1?'fs_sprays':'fs_sprays_single')",
     "mode===10 ? (msaa>1?'fs_crown':'fs_crown_single') : mode===9 ? (msaa>1?'fs_sprays':'fs_sprays_single')");
   edit('alphaToCoverageEnabled: msaa>1 && mode===3','alphaToCoverageEnabled: msaa>1 && (mode===9||mode===10)');

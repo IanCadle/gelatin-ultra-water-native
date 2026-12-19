@@ -122,6 +122,10 @@ const viewer = await mountViewer(document.body, emptyScene, {
   autoFrame: false,
   pauseWhenHidden: false,
   environment: { preset: 'studio', backgroundColor: [0, 0, 0], exposure: 1, bloomStrength: 0, vignette: 0, cloudCoverage: 0 },
+}).catch(error => {
+  // Safari 18 drops unhandledrejection for rejected top-level await in modules.
+  window.dispatchEvent(new ErrorEvent('error', { error, message: String(error?.message || error) }));
+  throw error;
 });
 viewer.setAutoRender(false);
 

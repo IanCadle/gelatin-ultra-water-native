@@ -1,12 +1,12 @@
 # Ultra Water for Gelatin
 
-[**Download the standalone island**](https://github.com/IanCadle/gelatin-ultra-water-native/releases/latest/download/Ultra-Water.html) · [Release notes](docs/RELEASE.md) · [Controls](#controls) · [Build from source](#build-from-source)
+[**Open live in browser**](https://iancadle.github.io/gelatin-ultra-water-native/) · [**Download the standalone island**](https://github.com/IanCadle/gelatin-ultra-water-native/releases/latest/download/Ultra-Water.html) · [Release notes](docs/RELEASE.md) · [Controls](#controls) · [Build from source](#build-from-source)
 
 ![The opening flight over breaking waves towards the pier, palms and headland](docs/Island.webp)
 
 Skim the surf, pass over the pier and follow the river up to its source. **Ultra Water** is an interactive WebGPU island built with [Gelatin](https://github.com/IanCadle/Gelatin). The continuous 6 minute 36 second flight takes in 71 viewpoints, including a tidal cave, a waterfall, a coral reef and a jet ski run. Take over at any point with the keyboard or mouse.
 
-Save **Ultra-Water.html** and open it in a current WebGPU browser with hardware acceleration enabled. The file includes the engine, scene, material data, sound generator and licences. The first load compiles shaders and builds terrain. Press **M** or select **Sound** to hear the island. The slider just below it remembers your volume in this browser.
+Open the [live demo](https://iancadle.github.io/gelatin-ultra-water-native/) or save **Ultra-Water.html** and open it in a current WebGPU browser with hardware acceleration enabled (Chrome, Edge, Firefox, Safari 26+, or Android Chrome / Samsung Internet — Safari requires HTTPS or `localhost`, as it does not expose WebGPU on `file://` URLs). The file includes the engine, scene, material data, sound generator and licences. The first load compiles shaders and builds terrain. Press **M** or select **Sound** to hear the island. The slider just below it remembers your volume in this browser.
 
 ### What happens while loading
 

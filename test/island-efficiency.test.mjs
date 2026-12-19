@@ -31,6 +31,67 @@ function host() {
     createShaderModule:keep,createPipelineLayout:keep,createRenderPipeline:keep,createComputePipeline:keep};
 }
 
+// Exercise the actual boot code after all web transforms, with a mock GPU.
+const mainBoot=code('main.js');
+const prepareBoot=Function('TerrainSystem','OceanSurface',
+  mainBoot.match(/^function prepareIslandPipelines\([\s\S]*?^\}/m)[0]+';return prepareIslandPipelines;'
+)(TerrainSystem,OceanSurface);
+
+test('terrain and ocean share one bounded startup queue with completion progress',async()=>{
+  assert.ok(mainBoot.includes('prepareIslandPipelines(device,quality.msaa)'));
+  for(const [cores,limit] of [[16,6],[8,4],[4,2],[1,1],[NaN,2]]) {
+    const device=host(),updates=[];
+    let started=0,active=0,peak=0;
+    device.createRenderPipelineAsync=async function(desc){
+      assert.equal(this,device);
+      started++;
+      peak=Math.max(peak,++active);
+      await Promise.resolve();
+      active--;
+      return desc;
+    };
+    const {landPipelines:land,oceanPipelines:sea,pipelineProgress:p}=prepareBoot(device,4,cores);
+    const total=land._pipes.size+12;
+    assert.equal(started,limit);
+    assert.deepEqual([p.done,p.total],[0,total]);
+    p.onChange=(done,count)=>updates.push([done,count]);
+    assert.deepEqual(await Promise.all([land.ready,sea.ready]),[null,null]);
+    assert.deepEqual([started,active,peak,p.done],[total,0,limit,total]);
+    assert.deepEqual(updates,Array.from({length:total},(_,i)=>[i+1,total]));
+    assert.deepEqual(land._pipes,TerrainSystem.prepare(host(),4,false)._pipes);
+    const baseline=OceanSurface.prepare(host(),false);
+    for(const key of Object.keys(baseline))assert.deepEqual(sea[key],baseline[key]);
+  }
+});
+
+test('synchronous devices skip the queue and return usable pipelines immediately',()=>{
+  const {landPipelines:land,oceanPipelines:sea,pipelineProgress:p}=prepareBoot(host(),4,16);
+  assert.deepEqual([p.done,p.total,land.ready,sea.ready],[0,0,undefined,undefined]);
+  assert.equal(land.getPipeline(4).vertex.entryPoint,'vs_terrain');
+  assert.equal(sea.pipeline.vertex.entryPoint,'vs_ocean');
+});
+
+test('compiler rejection and synchronous driver errors both release the slot and reach the boot barriers',async()=>{
+  const device=host(),invalid=new Error('invalid descriptor'),rejected=new Error('compile failed');
+  let started=0,firstOcean=true;
+  device.createRenderPipelineAsync=desc=>{
+    if(++started===2)throw invalid;
+    if(firstOcean&&desc.vertex.entryPoint==='vs_ocean'){
+      firstOcean=false;
+      return Promise.reject(rejected);
+    }
+    return Promise.resolve(desc);
+  };
+  const {landPipelines:land,oceanPipelines:sea,pipelineProgress:p}=prepareBoot(device,4,2);
+  assert.equal(started,1);
+  assert.equal(await land.ready,invalid);
+  assert.equal(await sea.ready,rejected);
+  // Each barrier can fail before its remaining requests have settled.
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(started,p.total);
+  assert.equal(p.done,p.total);
+});
+
 test('parallel preparation warms the same render states as direct creation, including macro and mirror views',async()=>{
   const device=host(),requests=[];
   device.createRenderPipelineAsync=async desc=>{requests.push(desc);return desc;};

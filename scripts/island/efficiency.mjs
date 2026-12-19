@@ -80,10 +80,37 @@ function packSceneryIndices(indices,range) {
   return packed;
 }
 
-// Build the exact same pipeline descriptors as the synchronous path, but
-// issue their compilation before the shoreline worker and mesh generators
-// finish. Never block a draw on a pipeline promise. All jobs complete before
-// registration with the frame graph, including the rarely used variants.
+// Terrain and water start together. Give them one queue so the browser,
+// the shore worker and the rest of the desktop have CPU time during boot.
+function prepareIslandPipelines(device,msaa,cores=globalThis.navigator?.hardwareConcurrency) {
+  const limit=Math.min(6,Math.max(1,Math.floor((Number.isFinite(cores)?cores:4)/2)));
+  const waiting=[];
+  const pipelineProgress={done:0,total:0,onChange:null};
+  let active=0;
+  async function compile(descriptor) {
+    pipelineProgress.total++;
+    if(active<limit)active++;
+    else await new Promise(resolve=>waiting.push(resolve));
+    try {
+      return await device.createRenderPipelineAsync(descriptor);
+    } finally {
+      // Hand the slot directly to the next caller, even on shader errors.
+      const next=waiting.shift();
+      if(next)next();
+      else active--;
+      pipelineProgress.done++;
+      pipelineProgress.onChange?.(pipelineProgress.done,pipelineProgress.total);
+    }
+  }
+  return {
+    landPipelines:TerrainSystem.prepare(device,msaa,true,compile),
+    oceanPipelines:OceanSurface.prepare(device,true,compile),
+    pipelineProgress,
+  };
+}
+
+// All variants finish before frame graph registration. Direct callers
+// retain the immediate async path and the synchronous device fallback.
 export function transform(source, id) {
   if (!['main.js','scene/terrain.js','water/OceanSurface.js','water/waterWgsl.js',
         'water/UnderwaterPass.js'].includes(id)) return source;
@@ -201,18 +228,19 @@ export function transform(source, id) {
     const variants = extract('    this._pipes = new Map();','    // Shadow depth-only pipeline');
     const name = 'export class TerrainSystem {';
     edit(name, name+`
-  static prepare(device,msaa,parallel=true) {
+  static prepare(device,msaa,parallel=true,compile) {
     const state=Object.create(TerrainSystem.prototype);
     state.device=device;
-    state._parallel=parallel && typeof device.createRenderPipelineAsync==='function';
+    state._compileAsync=parallel && typeof device.createRenderPipelineAsync==='function'
+      ? compile ?? device.createRenderPipelineAsync.bind(device) : null;
     state._prepare(device,msaa);
-    if(state._parallel) {
+    if(state._compileAsync) {
       // Settle errors immediately even if the page is waiting for the shore
       // worker. The main startup barrier rethrows the original GPU error.
       state.ready=Promise.all(Array.from(state._pipes,async ([key,job])=>{
         state._pipes.set(key,await job);
       })).then(()=>null,error=>error);
-      state._parallel=false;
+      state._compileAsync=null;
     }
     return state;
   }
@@ -225,7 +253,7 @@ ${layout}${variants}  }
     this.mainCamBuf = device.createBuffer(`);
     edit('      p = this.device.createRenderPipeline({', '      const descriptor = {');
     edit('      });\n      this._pipes.set(key, p);',`      };
-      p = this._parallel ? this.device.createRenderPipelineAsync(descriptor)
+      p = this._compileAsync ? this._compileAsync(descriptor)
         : this.device.createRenderPipeline(descriptor);
       this._pipes.set(key, p);`);
   }
@@ -256,10 +284,11 @@ ${layout}${variants}  }
     const variants = extract('    const makeSurface = (cullMode,', '    this.bg0 = [0, 1].map(');
     const name = 'export class OceanSurface {';
     edit(name, name+`
-  static prepare(device,parallel=true) {
+  static prepare(device,parallel=true,compile) {
     const state=Object.create(OceanSurface.prototype);
     const asyncBuild=parallel && typeof device.createRenderPipelineAsync==='function';
-    state._prepare(device,asyncBuild);
+    state._prepare(device,asyncBuild ? compile ?? device.createRenderPipelineAsync.bind(device)
+                                    : device.createRenderPipeline.bind(device));
     if(asyncBuild){
       const jobs=[];
       for(const group of [state,state.debugPipelines,state.noWakePipelines]){
@@ -272,11 +301,10 @@ ${layout}${variants}  }
     }
     return state;
   }
-  _prepare(device,asyncBuild){
+  _prepare(device,create){
 ${layout}
     this.bgl0=bgl0;
     this.mod=mod;
-    const create=asyncBuild ? device.createRenderPipelineAsync.bind(device) : device.createRenderPipeline.bind(device);
 ${variants.replace('=> device.createRenderPipeline({','=> create({')}  }
 `);
     edit('constructor(device, sharedBuf, ocean, shore, sky, foamView, shadows, samplers) {',
@@ -320,8 +348,8 @@ ${variants.replace('=> device.createRenderPipeline({','=> create({')}  }
   await retireFrame(timer.submitted(),sprayReadback);`);
     const start='const meshletReady = loadMeshletWasm().catch(() => null);';
     edit(start,start+`
-const landPipelines = TerrainSystem.prepare(device,quality.msaa);
-const oceanPipelines = OceanSurface.prepare(device);`);
+${prepareIslandPipelines.toString()}
+const {landPipelines,oceanPipelines,pipelineProgress}=prepareIslandPipelines(device,quality.msaa);`);
     edit('samplers, quality.msaa, tex.sand, tex.strata, tex.shingle);',
          'samplers, quality.msaa, tex.sand, tex.strata, tex.shingle, landPipelines);');
     const surface='const surface = new OceanSurface(device, sharedBuf, ocean, shore, sky, tex.foam, shadows, samplers);';

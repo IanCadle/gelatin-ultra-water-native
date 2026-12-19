@@ -8,6 +8,12 @@ Skim the surf, pass over the pier and follow the river up to its source. **Ultra
 
 Save **Ultra-Water.html** and open it in a current WebGPU browser with hardware acceleration enabled. The file includes the engine, scene, material data, sound generator and licences. The first load compiles shaders and builds terrain. Press **M** or select **Sound** to hear the island. The slider just below it remembers your volume in this browser.
 
+### What happens while loading
+
+Version 2.0.1 limits how much of the CPU the island can occupy during startup. The terrain and ocean share a queue of up to six shader compilation jobs, with a lower limit on smaller machines. The loading screen reports the actual number completed while it waits.
+
+The browser generates the coast, valley and cliffs in a background worker when available. It moves the resulting mesh buffers to the renderer and builds the remaining scenery in short batches so the browser can handle input between them. The same generators run in batches if workers are unavailable. These changes keep the existing scene detail, reflections and antialiasing settings.
+
 ## Controls
 
 | Action | Control |

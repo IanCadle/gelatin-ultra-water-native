@@ -1,4 +1,4 @@
-name: Publish Ultra Water 2.0
+name: Publish Ultra Water 2.0.1
 on:
   push:
     branches: [main]
@@ -7,7 +7,7 @@ permissions:
   contents: write
 jobs:
   publish:
-    if: github.repository == 'IanCadle/gelatin-ultra-water-native' && github.event.head_commit.message == 'Release Ultra Water v2.0.0'
+    if: github.repository == 'IanCadle/gelatin-ultra-water-native' && github.event.head_commit.message == 'Release Ultra Water v2.0.1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -24,6 +24,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v2.0.0 dist/Ultra-Water.html dist/Ultra-Water.sha256 \
-            --target "$GITHUB_SHA" --title "Ultra Water 2.0 · Island Flight" \
+          gh release create v2.0.1 dist/Ultra-Water.html dist/Ultra-Water.sha256 \
+            --target "$GITHUB_SHA" --title "Ultra Water 2.0.1 · Smoother startup" \
             --notes-file docs/RELEASE.md --latest

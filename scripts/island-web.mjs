@@ -40,6 +40,9 @@ import {transform as flight} from './island/flight.mjs';
 import {transform as director} from './island/director.mjs';
 import {transform as groveBlend} from './island/grove-blend.mjs';
 import {transform as sound} from './island/sound.mjs';
+import {transform as startup} from './island/startup.mjs';
+import {transform as startupTerrain} from './island/startup-terrain.mjs';
+import {transform as terrainTransfer} from './island/terrain-transfer.mjs';
 
 // Allow a free coastal camera to get close to individual grains. Keep a
 // margin above the 12 cm near plane, and the normal height on tour routes.
@@ -61,7 +64,8 @@ export function shoreCamera(code,id){
 export const webStages=[speed,submerged,froth,mirror,curl,specializeWake,sand,foamDetail,breakers,
   rockshader,outcrop,shingle,shoreCamera,grains,bubblemesh,pacing,grotto,tidalLight,finish,efficiency,
   highlands,waveLight,faceFoam,reefGarden,reefRock,reefFish,fishLight,reefSquid,gulls,highCloud,
-  rainforest,ridgeLight,watershed,estuary,ridgeCull,springRock,leafLight,canopyPass,groveBlend,flight,director,sound];
+  rainforest,ridgeLight,watershed,estuary,ridgeCull,springRock,leafLight,canopyPass,groveBlend,flight,director,sound,
+  startup,startupTerrain,terrainTransfer];
 export function islandWeb(code,id){
   return webStages.reduce((s,fn)=>fn(s,id),code);
 }

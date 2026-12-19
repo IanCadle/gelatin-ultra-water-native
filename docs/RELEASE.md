@@ -1,4 +1,12 @@
-# Ultra Water 2.0 · Island Flight
+# Ultra Water 2.0.1 · Smoother startup
+
+This browser update addresses the burst of CPU use when the island first loads.
+
+- Ocean and terrain shaders now share a queue of up to six concurrent compilation jobs. The limit scales down with the number of logical processors available to the browser.
+- A background worker builds the coast, valley and cliffs. The remaining scene work gives the browser regular opportunities to handle input and paint. Browsers that block workers use the same geometry generators in smaller batches.
+- The loading screen shows completed shader jobs. The update preserves scene geometry, rendering settings, audio and controls.
+
+## Exploring the island
 
 Open **Ultra-Water.html** in a current WebGPU browser. The download includes the island, engine, materials, sound and notices. Allow a little time for the initial build, then press **M** to hear the island. Adjust the volume just below **Sound**.
 
@@ -7,6 +15,6 @@ Open **Ultra-Water.html** in a current WebGPU browser. The download includes the
 - Explore the tidal cave, highland waterfalls, reef fish, squid and seabirds. Look closely at wave crests, sand grains and foam bubbles.
 - Hear the shoreline, moving water, birds and jet ski shift with the camera. The underwater mix changes as the lens crosses the surface.
 
-The full 23,760-frame WebGPU replay averaged **193.52 FPS** on an RTX 3060 at 1920 × 1080 with 4× MSAA. These timings cover uncapped offscreen frame completions. Browser performance depends on your system and display. See the [measurement details and build instructions](https://github.com/IanCadle/gelatin-ultra-water-native#measuring-performance).
+See the [benchmark methodology and build instructions](https://github.com/IanCadle/gelatin-ultra-water-native#measuring-performance). Startup time depends on the browser, system load and shader cache.
 
 This is the browser release. Native executables and the large local promo videos are excluded.

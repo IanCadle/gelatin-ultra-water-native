@@ -17,7 +17,8 @@ export function floatToHalf(val) {
     return sign | ((mant + 0x00001000) >>> 13);
   }
   if (exp >= 31) return sign | 0x7bff; // clamp to finite half max (65504)
-  return sign | (exp << 10) | ((mant + 0x00001000) >>> 13);
+  // Add the rounded mantissa so a carry reaches the exponent.
+  return sign | Math.min(0x7bff, (exp << 10) + ((mant + 0x00001000) >>> 13));
 }
 
 /** Pack a Float32Array into a Uint16Array of IEEE-754 half-floats. */

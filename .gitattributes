@@ -1,2 +1,5 @@
 # Preserve the exact tested bytes of the self-contained deployment.
 docs/index.html -text
+docs/materials-*.js -text
+docs/Ultra-Water.sha256 text eol=lf
+native/photo/sources/Cove.visibility -text

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Island sound check</title>
+<style>
+body{font:15px/1.45 system-ui;color:white;background:#051820;margin:0;padding:15px}
+iframe{display:block;width:1920px;height:1080px;border:0;transform-origin:0 0}
+main{overflow:hidden;margin:auto}button{font:inherit;color:#062427;background:#b0f5db;border:none;border-radius:8px;padding:6px 16px}
+output{white-space:pre-wrap;font-variant-numeric:tabular-nums;display:block}
+</style>
+<main><iframe title="Sound check" src="../Ultra-Water.html?inspect=1&amp;clean=1&amp;flythrough=1&amp;desktop=1"></iframe></main>
+<button disabled>Run sound check</button><output>Loading…</output>
+<script type="module">
+const frame=document.querySelector('iframe'),go=document.querySelector('button'),result=document.querySelector('output');
+function size(){
+  const scale=Math.min((innerWidth-35)/1920,Math.max(.12,(innerHeight-320)/1080));
+  frame.style.transform='scale('+scale+')';
+  frame.parentElement.style.cssText='width:'+1920*scale+'px;height:'+1080*scale+'px';
+}
+size();addEventListener('resize',size);
+const tick=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+async function until(f,timeout=80000){
+  const end=performance.now()+timeout;
+  while(!f()){if(performance.now()>end)throw Error('Timeout '+f);await tick();}
+}
+const assert=(test,label)=>{if(!test)throw Error(label);};
+const print=text=>result.textContent+=text+'\n';
+await until(()=>frame.contentWindow.app?.sound&&!frame.contentDocument.getElementById('startup'));
+const app=frame.contentWindow.app,sound=app.sound,tour=app.director;
+go.disabled=false;result.textContent='Ready';
+go.onclick=async()=>{
+  go.disabled=true;result.textContent='';
+  try{
+    if(sound.state!=='on')sound.toggle();
+    await until(()=>sound.state==='on'&&sound.running&&sound.levels||sound.state==='unavailable',20000);
+    assert(sound.state==='on','Audio unavailable');
+    const meter=sound.meter(),data=new Float32Array(meter.fftSize);
+    function level(){
+      meter.getFloatTimeDomainData(data);
+      let sum=0;for(const x of data)sum+=x*x;
+      return Math.sqrt(sum/data.length);
+    }
+    async function measure(label,key,n=52,quiet=false){
+      for(let i=0;i<38;i++)await tick();
+      let peak=0,p=0;
+      for(let i=0;i<n;i++){await tick();peak=Math.max(peak,level());p=Math.max(p,sound.levels[key]);}
+      print(label+'   '+(20*Math.log10(peak||1e-8)).toFixed(2)+' dB RMS   '+p.toFixed(3)+' gain');
+      assert(quiet?peak<.0003:peak>.0005&&p>.015,label);
+    }
+    tour.start(3);await measure('Air',0);
+    tour.toggle();await measure('Pause',0,10,true);tour.toggle();
+    app.setView('Cave pool');await measure('Cave',6);
+    app.setView('Waterfall');await measure('Falls',4);
+    app.setView('River');await measure('River',5);
+    app.setView('Beach walk');await measure('Beach',1);
+    app.setView('Underwater');await measure('Reef',11);
+    app.flight.toggleJet();await measure('Jet ski',9);
+    sound.toggle();await measure('Mute',9,10,true);
+    sound.toggle();await measure('Resume',9);
+    tour.start(193);
+    await until(()=>tour.time>=194);
+    const start=sound.levels[46],end=sound.levels[47];
+    await until(()=>tour.time>=202.8,18000);
+    print('Waterline   '+(sound.levels[46]-start)+' in, '+(sound.levels[47]-end)+' out');
+    assert(sound.levels[46]>start&&sound.levels[47]>end,'Entry and exit');
+    const frames=600;let last=await tick(),sum=0,max=0,late=0;
+    const missed=app.query.missed;
+    for(let i=0;i<frames;i++){
+      const now=await tick(),dt=now-last;last=now;sum+=dt;max=Math.max(max,dt);if(dt>25)late++;
+    }
+    print('Complete · '+app.viewer.canvas.width+'×'+app.viewer.canvas.height+' · '+(frames*1000/sum).toFixed(2)+' Hz · '+late+' intervals >25ms / '+frames+' · max '+max.toFixed(1)+'ms · '+(app.query.missed-missed)+' missed reads');
+  }catch(e){print('Stopped · '+e.message);}
+  finally{if(sound.state==='on')sound.toggle();go.disabled=false;}
+};
+</script>
+</html>

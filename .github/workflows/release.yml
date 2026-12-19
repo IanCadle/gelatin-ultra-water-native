@@ -1,0 +1,29 @@
+name: Publish Ultra Water 2.0
+on:
+  push:
+    branches: [main]
+    paths: [docs/RELEASE.md]
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'IanCadle/gelatin-ultra-water-native' && github.event.head_commit.message == 'Release Ultra Water v2.0.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore the tested standalone and verify its checksum
+        run: |
+          node scripts/island/deploy.mjs --standalone dist/Ultra-Water.html
+          cp docs/Ultra-Water.sha256 dist/
+          cd dist
+          sha256sum -c Ultra-Water.sha256
+      - name: Publish the browser release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v2.0.0 dist/Ultra-Water.html dist/Ultra-Water.sha256 \
+            --target "$GITHUB_SHA" --title "Ultra Water 2.0 · Island Flight" \
+            --notes-file docs/RELEASE.md --latest

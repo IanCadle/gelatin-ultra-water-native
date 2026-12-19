@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Water & coast · Gelatin</title>
+<style>
+:root{color-scheme:dark;--sea:#a9edd7;--line:#27404a;--soft:#adc0c5;font:15px/1.5 "Segoe UI",system-ui;background:#08181f;color:#f5fbfb}
+*{box-sizing:border-box}body{margin:0 auto;width:min(1420px,94%)}header,nav,.tools,footer{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+header{justify-content:space-between;border-bottom:1px solid var(--line);padding:18px 0}h1,h2,p{margin:0}h1{font-size:clamp(24px,3vw,40px);font-weight:550;letter-spacing:-.04em}h2{font-size:23px;font-weight:500;letter-spacing:-.02em}small{font-size:11px;letter-spacing:.2em;color:var(--sea);font-weight:650}
+a,button,select{font:inherit;color:inherit;cursor:pointer}a{color:var(--sea)}button,select,.go{border:1px solid var(--line);background:#112932;padding:8px 13px;border-radius:8px;text-decoration:none}button[aria-pressed=true],.go{background:var(--sea);color:#062f30;font-weight:600}
+button:hover,select:hover,a:hover{border-color:var(--sea)}button:disabled{opacity:.4;cursor:default}
+nav{margin:18px 0 12px}.tools{margin-left:auto}.tools span{font-variant-numeric:tabular-nums;color:var(--soft)}
+#stage{position:relative;overflow:hidden;border-radius:10px;background:#001116;box-shadow:0 14px 32px #0002}
+#still,#clip{width:100%;display:block;aspect-ratio:16/9;object-fit:contain}#stage.zoom{overflow:auto;max-height:78vh}#stage.zoom #still{width:1920px;max-width:none}
+[hidden]{display:none!important}#still{cursor:zoom-in}#stage.zoom #still{cursor:zoom-out}
+#rail{display:flex;overflow:auto;gap:10px;padding:14px 0}#rail button{padding:5px 11px;white-space:nowrap;font-size:13px}
+#focus{display:flex;flex-wrap:wrap;gap:5px;align-items:center}#focus button{padding:8px 11px;background:none;border-color:transparent;color:var(--soft)}#focus button:hover,#focus button[aria-pressed=true]{color:var(--sea);background:#10312f}
+#focus a{display:inline-flex;align-items:center;gap:8px;background:#352b20;border:1px solid #785437;color:#ffd29b;padding:8px 13px;border-radius:8px;text-decoration:none;font-weight:600}
+#focus a::before{content:"";width:10px;height:9px;border:2px solid;border-bottom:0;border-radius:8px 8px 0 0}
+#focus a:hover,#focus a[aria-current=true]{background:#ffd29b;color:#352313;border-color:#ffd29b}
+#time{min-width:4em}#still{touch-action:pan-x pan-y pinch-zoom}#live{display:inline-block;margin-top:8px}
+#duo{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+#duo figure{position:relative;overflow:hidden;margin:0;aspect-ratio:var(--frame)}
+#duo img{position:absolute;left:var(--left);top:var(--top);width:var(--size)}
+#duo figcaption{position:absolute;left:12px;top:12px;color:white;background:#061b25dc;border-radius:5px;padding:5px 11px;font-size:13px}
+#duo figure+figure figcaption{background:#a9edd7ee;color:#062f30;font-weight:600}
+@media(max-width:640px){#duo{grid-template-columns:1fr}#duo figcaption{font-size:12px;top:6px;left:6px}}
+p,footer{color:var(--soft)}article{margin:16px 0 26px;padding:18px 0;border-top:1px solid var(--line);display:grid;grid-template-columns:1fr 1.4fr;gap:5%}
+table{font-variant-numeric:tabular-nums;width:100%;border-collapse:collapse;white-space:nowrap}th,td{padding:8px;text-align:right;border-bottom:1px solid var(--line)}th{font-weight:500;color:var(--sea)}td:first-child,th:first-child{text-align:left}article p{margin-top:12px}
+footer{font-size:13px;margin:20px 0 40px}footer span{margin-left:auto}
+.over{color:#ffd29b}.met{color:var(--sea)}
+#earlier{margin-top:20px;padding:14px 16px;border-left:2px solid #637b83;background:#10252d;color:var(--soft);font-size:14px}
+#earlier strong{color:#f5fbfb;font-weight:550}#earlier p{margin:6px 0 9px}#earlier div{display:flex;gap:6px 16px;flex-wrap:wrap}
+@media(max-width:840px){article{display:block}.tools{margin-left:0}.scroll{overflow:auto;margin-top:16px}header{gap:14px}}
+</style></head>
+<body>
+<header><div><small>GELATIN &nbsp; / &nbsp; ULTRA WATER</small><h1>Water & coast</h1></div>
+<a class="go" href="Live.html">Explore live ↗</a></header>
+<nav aria-label="Review modes"><button id="motion">Film · {DURATION}s</button><button id="frames">Stills · {SHOTS}</button>
+<div id="focus" aria-label="Featured subjects"></div>
+<div class="tools" id="tools" hidden><span id="time"></span><select aria-label="Scene" id="scenes"></select>
+<button id="prev" aria-label="Previous frame">←</button><button id="next" aria-label="Next frame">→</button>
+<button id="split">Compare detail</button><button id="prior" aria-pressed="false">Previous build</button><button id="zoom">1:1</button></div></nav>
+<div id="stage"><video id="clip" src="Water.mp4" controls playsinline preload="metadata" poster="beach-walk-0001.png"></video><img alt="" id="still" hidden>
+<div id="duo" hidden><figure><img id="left" alt=""><figcaption>Previous</figcaption></figure><figure><img id="right" alt=""><figcaption>Current</figcaption></figure></div></div>
+<div id="rail" aria-label="Chapters"></div>
+<p id="caption">All 16 scenes rendered offscreen from the web build at 1080p and 30 FPS. Choose a subject above to inspect full-resolution WebGPU browser captures. The island cave has four camera angles. Other scenes include matching frames from the previous build.</p>
+<a id="live" hidden>Open this scene in the demo ↗</a>
+<article id="performance"><div><h2>Browser performance</h2><!--THROUGHPUT--><p>WebGPU on NVIDIA Ampere in a visible tab. Full HD, 4× MSAA, half-resolution reflections. Each scene ran for {FRAMES} measured frames after warmup.</p>
+<p>Uncapped FPS measures rendering throughput. The remaining columns show GPU time and how often a frame took longer than 5 ms.<!--FOCUS--></p><!--BASIS--></div>
+<div class="scroll"><table><thead><tr><th>Route</th><th>Uncapped FPS</th><!--BASELINE--><th>Mean ms</th><th>p99 ms</th><th>Over 5 ms</th></tr></thead><tbody><!--RESULTS--></tbody></table></div></article>
+<article id="pacing"><div><h2>Frame pacing</h2><!--SWITCHES-->
+<p><!--PACINGSOURCE-->After each speed test the browser scheduled {CALLBACKS} animation frames. A gap over 1.5 times the typical refresh interval counts as late. The browser can timestamp a frame on time even if JavaScript receives it late. These measurements cannot confirm physical monitor presentation.</p><!--EARLIER--></div>
+<div class="scroll"><table><thead><tr><th>Route</th><th>Hz</th><th>Late timestamps</th><th>Late arrivals</th><th>Max gap ms</th></tr></thead><tbody><!--PACING--></tbody></table></div></article>
+<!--CONTINUOUS-->
+<footer><a href="../Ultra-Water.html">Open demo</a><a href="Water.mp4">Open MP4</a><a href="browser-live.json">Browser data</a><!--DATA--><a href="captures.json">Camera data</a><span>Local build · {DIGEST}</span></footer>
+<script>
+const photos=/*PHOTOS*/[],chapters=/*CHAPTERS*/[];
+const cavePhotos=/*CAVE*/[];
+const el=id=>document.getElementById(id);
+let active=photos,selected=0,lastStill=0,old=false,film=true,split=false;
+const clip=el('clip'),still=el('still'),rail=el('rail'),notes=el('caption').textContent;
+const picks={
+  headland:['Headland',60],mountain:['Ridge line',60],offshore:['West approach',60],
+  surf:['Surf run',72],pier:['Pier dive',180],gulls:['Gull flight',60],
+  reef:['Underwater',100],squid:['Reef squid',60],fish:['Reef fish',60],
+  tang:['Blue tang',120],butterflyfish:['Butterflyfish',60],
+  coral:['Staghorn garden',60],fans:['Fan garden',60],arch:['Reef arch',60],
+  beach:['Beach walk',340],sand:['Grain ridge',60],foam:['Bubble front',95],
+  rider:['Jet ski chase',72],rocks:['Headwaters',100]
+};
+// Identical source rectangles on the old and current 1080p browser frames.
+const crops={'Headwaters':[0,30,1880,1040],'Grain ridge':[666,598,380,286],
+  'Bubble front':[1354,590,406,290],'Surf run':[122,110,1498,793],'Pier dive':[110,214,1572,828],
+  'West approach':[669,332,507,278],'Headland':[288,201,1344,642],'Cave mouth':[54,48,1812,908],
+  'Headland flank':[124,83,1600,877],'Ridge line':[455,112,1380,824],
+  'Eastern rim':[0,216,1280,654],'Mountain face':[411,56,1146,656],
+  'Gull flight':[0,16,1920,1048],'Underwater':[0,65,1920,981],
+  'Reef fish':[0,77,1920,933],'Reef squid':[146,206,1478,688],
+  'Blue tang':[448,162,1010,740],'Butterflyfish':[530,217,994,629],
+  'Staghorn garden':[100,100,1720,947],'Fan garden':[38,90,1800,990],
+  'Reef arch':[300,36,1540,988],
+  'Beach walk':[290,438,1480,640],'Jet ski chase':[626,208,746,542]};
+const jump={};
+let caveLink;
+if(cavePhotos.length){
+  caveLink=document.createElement('a');
+  caveLink.href='#cave';caveLink.textContent='Cave';
+  caveLink.title='Explore the volcanic sea cave from four angles';
+  caveLink.onclick=()=>show(0,false,cavePhotos);
+  el('focus').append(caveLink);
+}
+for(const [key,[view,n]] of Object.entries({mouth:['Cave mouth',60],...picks})){
+  const b=document.createElement('button');
+  b.textContent=key[0].toUpperCase()+key.slice(1);
+  const group=key==='mouth'?cavePhotos:photos;
+  const index=group.findIndex(p=>p.name===view&&p.src.endsWith('-'+String(n).padStart(4,'0')+'.png'));
+  if(index<0)continue;
+  b.onclick=()=>{show(index,true,group);if(location.hash!=='#'+key)location.hash=key;};
+  jump[key]={b,index,view,group};el('focus').append(b);
+}
+function populateScenes(){
+  el('scenes').replaceChildren();
+  for(const name of new Set(active.map(p=>p.name)))el('scenes').add(new Option(name,name));
+}
+populateScenes();
+function paint(keep=false){
+  const s=active[selected],cave=active===cavePhotos;
+  const pressed=(id,b)=>el(id).setAttribute('aria-pressed',String(b));
+  pressed('motion',film);pressed('frames',!film&&!cave);pressed('prior',old);
+  if(caveLink)caveLink.setAttribute('aria-current',String(!film&&cave&&s.name!=='Cave mouth'));
+  const pair=split&&!film&&s.before;
+  clip.hidden=!film;still.hidden=film||pair;el('tools').hidden=film;
+  el('duo').hidden=!pair;el('zoom').hidden=pair;
+  el('prior').hidden=pair||!s.before;el('split').hidden=!s.before;
+  pressed('split',pair);el('split').textContent=pair?'Full frame':'Compare detail';
+  el('live').hidden=film;
+  for(const {b,view} of Object.values(jump))b.setAttribute('aria-pressed',String(!film&&view===s.name));
+  if(!keep){el('stage').classList.remove('zoom');el('zoom').textContent='1:1';}
+  rail.replaceChildren();
+  if(!film){
+    clip.pause();still.src=(old?'Before/':'')+s.src;still.alt=s.name+' at '+s.t+' seconds';
+    el('scenes').value=s.name;el('time').textContent=s.t+' s';el('prior').disabled=!s.before;
+    el('prior').textContent=old?'Current build':'Previous build';
+    el('live').href='Live.html?view='+encodeURIComponent(s.name);
+    const note=s.prior?' The earlier cave is from build '+s.prior+'.':s.bob?' The rider camera differs in height by '+s.bob+' cm as it follows the swell.':'';
+    el('caption').textContent=cave
+      ?s.name+' · 1920 × 1080. Choose an angle below or use ← and → to explore the cave. Click the image for full size.'
+      :(old?'Previous build':'Current build')+' · '+s.name+' · 1920 × 1080. Press B to compare the same moment. Click for full size and use ← and → to step through frames.'+note;
+    if(pair){
+      const [x,y,w,h]=crops[s.name]??[345,120,1230,840];
+      el('duo').style.cssText='--frame:'+w+'/'+h+';--size:'+192000/w+'%;--left:'+(-x*100/w)+'%;--top:'+(-y*100/h)+'%';
+      el('left').src='Before/'+s.src;el('right').src=s.src;
+      el('left').alt='Previous '+s.name;el('right').alt='Current '+s.name;
+      el('caption').textContent=s.name+' · '+w+' × '+h+' crops from 1080p browser captures. Choose Full frame to see the scene and use B to switch builds.'+note;
+    }
+  }else el('caption').textContent=notes;
+  rail.setAttribute('aria-label',film?'Chapters':cave?'Cave angles':'Frames');
+  for(const a of (film?chapters:cave?active:active.filter(p=>p.name===s.name))){
+    const b=document.createElement('button');b.textContent=film?a.name:(cave?a.name+' · ':'')+a.t+' s';
+    b.setAttribute('aria-pressed',String(!film&&s===a));
+  b.onclick=()=>{if(film){clip.currentTime=a.t;clip.play();}else show(active.indexOf(a),pair);};rail.append(b);
+  }
+}
+function show(i,compare=false,list=active){
+  if(active!==list){active=list;populateScenes();}
+  selected=(i+active.length)%active.length;
+  if(active===photos)lastStill=selected;
+  film=false;old=false;split=compare&&active[selected].before;paint();
+}
+el('split').onclick=()=>show(selected,!split);
+el('motion').onclick=()=>{film=true;old=false;paint();clip.play();if(location.hash)location.hash='';};
+el('frames').onclick=()=>{show(lastStill,false,photos);if(location.hash==='#cave')location.hash='stills';};
+el('scenes').onchange=e=>show(active.findIndex(p=>p.name===e.target.value));
+el('prev').onclick=()=>show(selected-1);el('next').onclick=()=>show(selected+1);
+el('prior').onclick=()=>{if(split){split=false;old=true;paint();}else{old=!old;paint(true);}};
+el('zoom').onclick=still.onclick=e=>{
+  const stage=el('stage'),point=e?.currentTarget===still;
+  const x=point?e.offsetX/still.clientWidth:.5,y=point?e.offsetY/still.clientHeight:.5;
+  const big=stage.classList.toggle('zoom');el('zoom').textContent=big?'Fit':'1:1';
+  stage.scrollLeft=big?x*stage.scrollWidth-stage.clientWidth/2:0;
+  stage.scrollTop=big?y*stage.scrollHeight-stage.clientHeight/2:0;
+};
+window.onkeydown=e=>{if(film||e.target.tagName==='SELECT')return;if(e.key==='ArrowLeft')show(selected-1);if(e.key==='ArrowRight')show(selected+1);if(!e.repeat&&e.code==='KeyB'&&active[selected].before)el('prior').click();};
+clip.ontimeupdate=()=>{if(!film)return;const i=chapters.findLastIndex(s=>s.t<=clip.currentTime);[...rail.children].forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));};
+function route(){
+  const pick=jump[location.hash.slice(1)];
+  if(location.hash==='#cave'&&caveLink)show(0,false,cavePhotos);
+  else if(location.hash==='#stills')show(lastStill,false,photos);
+  else if(pick?.b)show(pick.index,true,pick.group);
+  else{film=true;old=false;paint();}
+}
+window.onhashchange=route;route();
+</script></body></html>

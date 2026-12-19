@@ -1,6 +1,6 @@
 {
   "name": "gelatin-ultra-water-native",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -8,6 +8,7 @@
     "test": "node --test test/*.test.mjs",
     "preview:geometry": "node scripts/preview-geometry.mjs",
     "preview:standalone": "node scripts/standalone.mjs",
+    "island": "node scripts/standalone.mjs --inspect && vite preview --host 127.0.0.1 --port 5188 --strictPort --outDir preview --open /WaterReview/Live.html",
     "review": "node scripts/review-water.mjs",
     "verify:gpu": "vite build && node scripts/verify-water.mjs",
     "bench:gpu": "vite build && node scripts/verify-water.mjs --suite"
@@ -23,7 +24,7 @@
   ],
   "author": "Ian Cadle",
   "license": "MIT",
-  "description": "100% procedural WebGPU ocean, volcanic coast, river, and waterfall showcase built on Gelatin (@gelatin/engine)",
+  "description": "Explore a WebGPU island built with Gelatin. Fly the coast, ride a jet ski and dive beneath the reef with spatial audio.",
   "dependencies": {
     "@gelatin/engine": "^1.7.3",
     "lil-gui": "^0.21.0"

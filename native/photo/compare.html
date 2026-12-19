@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ultra Water · Frame review</title>
+<style>
+:root{color-scheme:dark;--accent:#aff2df;--line:#314349;--sub:#b8c6ca;--bg:#0b1519;--pad:clamp(12px,2.3vw,32px)}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:#f2f6f8}
+main{width:min(100%,155vh,1984px);margin:auto;padding:20px var(--pad)}
+header,footer,nav,.controls,.modes{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,nav,footer{justify-content:space-between}
+h1{font:550 clamp(25px,2.4vw,38px)/1.22 system-ui;letter-spacing:-.045em;margin:2px 0 0}
+small{font-size:11px;font-weight:650;color:var(--accent);text-transform:uppercase;letter-spacing:.19em}
+button,select,a,video{font:inherit}
+button,a,select{color:inherit;cursor:pointer;background:#15272e;border:1px solid var(--line);padding:10px 14px;border-radius:6px;text-decoration:none}
+select{max-width:68vw}
+button:hover,a:hover,select:hover{border-color:var(--accent)}
+button[aria-pressed=true],button#play{background:var(--accent);color:#0a2927;border-color:transparent;font-weight:650}
+:focus-visible{outline:3px solid #ffd67e;outline-offset:3px}
+#frame,#index{font-variant-numeric:tabular-nums}
+figure{margin:18px 0 16px;isolation:isolate;position:relative;overflow:hidden;aspect-ratio:16/9;border-radius:9px;background:#132127;user-select:none}
+figure img,#earlier{position:absolute;width:100%;height:100%;inset:0;pointer-events:none}
+figure img{transform-origin:0 0;transform:translate(var(--x,0),var(--y,0)) scale(var(--zoom,1))}
+#earlier{clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+#focus{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin:12px 0 0}
+#focus button{font-size:13px;padding:6px 11px}
+#focus .controls{margin-left:auto;gap:6px}
+#zoom{font-variant-numeric:tabular-nums;min-width:60px}
+#hint{color:var(--sub);font-size:12px}
+@media(max-width:1080px){#hint{display:none}}
+#divider{position:absolute;inset:0 auto 0 var(--split);width:2px;background:white;box-shadow:0 0 5px #0006}
+#divider b{position:absolute;left:1px;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:white;color:#17333a;font-size:21px;line-height:40px;text-align:center;width:40px;box-shadow:0 1px 8px #0006}
+#split{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+figure:focus-within{outline:3px solid var(--accent)}
+figure span{position:absolute;top:14px;padding:6px 12px;background:#041114d9;border-radius:4px;font-size:13px}
+#old{left:14px}#new{right:14px}
+#baseline,#jump{color:var(--accent)}
+#baseline:disabled{opacity:1;cursor:default;appearance:none}
+#frame{min-width:min(220px,55vw)}
+footer{margin-top:15px;border-top:1px solid var(--line);padding-top:12px;color:var(--sub);font-size:13px}
+footer a{background:none;color:var(--accent);padding:6px 0;border:none}
+dialog{width:min(96vw,154vh);padding:0;border:none;background:var(--bg);border-radius:8px}
+dialog::backdrop{background:#031116ec}
+dialog header{padding:10px 14px}video{display:block;width:100%}
+@media(max-width:800px){header,nav,footer,.controls,.modes{gap:6px}main{padding:14px 10px}button,select,a{font-size:13px;padding:8px 10px}figure{margin:12px 0}figure span{font-size:11px;top:7px}#old{left:7px}#new{right:7px}#divider b{width:30px;line-height:30px}footer{font-size:12px}}
+@media(max-width:550px){.controls:first-child{flex-wrap:nowrap}header .controls{width:100%;flex-wrap:nowrap}#frame{flex:1;min-width:0;max-width:none}nav .controls{width:100%}}
+</style>
+<main>
+<header>
+  <div><small>Gelatin &nbsp; / &nbsp; Frame review</small><h1>Ultra Water</h1></div>
+  <button id="jump">Close-ups</button>
+  <div class="controls">
+    <button id="previous" aria-label="Previous frame">←</button>
+    <select id="frame" aria-label="Choose a scene and frame"></select>
+    <button id="next" aria-label="Next frame">→</button>
+  </div>
+</header>
+<div id="focus">
+  <button data-file="trunk-side-0030">Palm</button>
+  <button data-file="leaf-underside-0030">Leaves</button>
+  <button data-file="jet-ski-chase-0072">Jet ski</button>
+  <button data-file="chine-contact-0195">Waterline</button>
+  <button data-file="surf-run-0095">Surf run</button>
+  <button data-file="pier-dive-0030">Pier dive</button>
+  <div class="controls">
+    <span id="hint">Scroll to zoom · Shift-drag to pan</span>
+    <button id="out" aria-label="Zoom out">−</button>
+    <button id="zoom" title="Reset zoom">1×</button>
+    <button id="in" aria-label="Zoom in">+</button>
+  </div>
+</div>
+<figure id="stage" style="--split:50%">
+  <img id="after" alt="Current build"><div id="earlier"><img id="before" alt="Earlier build"></div>
+  <span id="old"></span><span id="new">Current</span>
+  <div id="divider"><b>↔</b></div>
+  <input type="range" min="0" max="100" id="split" value="50" aria-label="Percentage showing the earlier version">
+</figure>
+<nav>
+  <div class="controls"><label for="baseline">Compare with</label><select id="baseline"></select></div>
+  <div class="modes">
+    <button data-at="100">Earlier</button><button data-at="50">Split</button><button data-at="0">Current</button>
+  </div>
+  <button id="play">▶ &nbsp; Watch 30 s</button>
+</nav>
+<footer>
+  <span id="index"></span><span id="alignment" aria-live="polite"></span><a id="raw" target="_blank" rel="noopener">Open 1920 × 1080 PNG ↗</a>
+</footer>
+<dialog id="player" aria-label="Recorded footage">
+  <header><strong>Beach walk · Jet ski chase · Surf run · Pier dive · Surf rock · Golden hour</strong><button id="close">Close</button></header>
+  <video id="video" controls playsinline preload="none" src="Shoreline.mp4"></video>
+</dialog>
+</main>
+<script>
+const pairs=/*SHOTS*/[];
+const get=id=>document.getElementById(id);
+const menu=get('frame'), slider=get('split'), baseline=get('baseline');
+const closeStart=pairs.findIndex(p=>p.folder==='CloseAfter');
+const last=[0,closeStart];
+let preferred='Previous';
+const stage=get('stage');
+let zoom=1,x=0,y=0,pan=null;
+function place(){
+  x=Math.min(0,Math.max(1-zoom,x));
+  y=Math.min(0,Math.max(1-zoom,y));
+  stage.style.setProperty('--x',100*x+'%');
+  stage.style.setProperty('--y',100*y+'%');
+  stage.style.setProperty('--zoom',zoom);
+  get('zoom').textContent=Number(zoom.toFixed(2))+'×';
+}
+function magnify(k,u=.5,v=.5){
+  const z=Math.min(6,Math.max(1,k));
+  x=u-(u-x)*z/zoom;
+  y=v-(v-y)*z/zoom;
+  zoom=z;
+  place();
+}
+function zoomAt(e,k){
+  const box=stage.getBoundingClientRect();
+  magnify(k,(e.clientX-box.left)/box.width,(e.clientY-box.top)/box.height);
+}
+stage.addEventListener('wheel',e=>{
+  if(e.ctrlKey||e.metaKey)return;
+  e.preventDefault();
+  zoomAt(e,zoom*Math.exp(-Math.sign(e.deltaY)*.16));
+},{passive:false});
+stage.ondblclick=e=>zoomAt(e,zoom>1?1:2.5);
+slider.addEventListener('pointerdown',e=>{
+  if(zoom===1||!e.shiftKey)return;
+  e.preventDefault();
+  pan=[e.clientX,e.clientY,x,y];
+  slider.setPointerCapture(e.pointerId);
+  slider.style.cursor='grabbing';
+});
+slider.onpointermove=e=>{
+  if(!pan)return;
+  x=pan[2]+(e.clientX-pan[0])/stage.clientWidth;
+  y=pan[3]+(e.clientY-pan[1])/stage.clientHeight;
+  place();
+};
+slider.onlostpointercapture=()=>{pan=null;slider.style.cursor=''};
+get('out').onclick=()=>magnify(zoom/1.5);
+get('zoom').onclick=()=>magnify(1);
+get('in').onclick=()=>magnify(zoom*1.5);
+for(const button of document.querySelectorAll('[data-file]')){
+  const i=pairs.findIndex(p=>p.file===button.dataset.file+'.png');
+  button.onclick=()=>view(i);
+}
+for(const [i,p] of pairs.entries()) menu.add(new Option((i>=closeStart?'Close-up · ':'')+p.title,String(i)));
+function view(index) {
+  const i=(index+pairs.length)%pairs.length, p=pairs[i];
+  if(menu.selectedIndex!==i||get('after').getAttribute('src')!==p.folder+'/'+p.file)magnify(1);
+  for(const b of document.querySelectorAll('[data-file]'))b.setAttribute('aria-pressed',b.dataset.file+'.png'===p.file);
+  const close=i>=closeStart;
+  last[Number(close)]=i;
+  get('jump').textContent=close?'Showcase':'Close-ups';
+  menu.selectedIndex=i;
+  baseline.replaceChildren();
+  for(const old of p.history) baseline.add(new Option(old.name,old.name));
+  baseline.selectedIndex=Math.max(0,p.history.findIndex(h=>h.name===preferred));
+  baseline.disabled=p.history.length===1;
+  const old=p.history[baseline.selectedIndex];
+  get('before').src=old.folder+'/'+p.file;
+  get('before').alt=get('old').textContent=old.name;
+  get('after').src=get('raw').href=p.folder+'/'+p.file;
+  const count=close?(i+1-closeStart)+' / '+(pairs.length-closeStart):(i+1)+' / '+closeStart;
+  get('index').textContent=(close?'Close-up ':'Showcase ')+count+'   ·   DirectX 12';
+  const shift=old.drift<.001?'under 1 mm':Math.round(old.drift*1000)+' mm';
+  get('alignment').textContent=old.crossing?'The waterline moved past the camera between versions.':
+    old.drift>0?'Same time. Wave motion shifts the tracking camera by '+shift+'.':'Drag to compare the same camera position.';
+}
+function change(value) {
+  const n=Number(value);
+  slider.value=n;
+  get('stage').style.setProperty('--split',n+'%');
+  get('old').hidden=n<18;
+  get('new').hidden=n>82;
+  get('divider').hidden=n===0||n===100;
+  for(const b of document.querySelectorAll('[data-at]')) b.setAttribute('aria-pressed',Number(b.dataset.at)===(n===0||n===100?n:50));
+}
+get('next').onclick=()=>view(menu.selectedIndex+1);
+get('previous').onclick=()=>view(menu.selectedIndex-1);
+get('jump').onclick=()=>view(last[Number(menu.selectedIndex<closeStart)]);
+menu.onchange=()=>view(menu.selectedIndex);
+baseline.onchange=()=>{preferred=baseline.value;view(menu.selectedIndex)};
+slider.oninput=()=>change(slider.value);
+for(const btn of document.querySelectorAll('[data-at]')) btn.onclick=()=>change(btn.dataset.at);
+get('play').onclick=()=>{get('player').showModal();get('video').play().catch(()=>{})};
+get('close').onclick=()=>get('player').close();
+get('player').onclose=()=>get('video').pause();
+document.addEventListener('keydown',e=>{
+  if(get('player').open||e.target===menu||e.target===baseline||e.target===slider)return;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight')view(menu.selectedIndex+(e.key==='ArrowLeft'?-1:1));
+});
+change(50);view(Math.max(0,pairs.findIndex(p=>p.file===location.hash.slice(1)+'.png')));
+</script>
+</html>

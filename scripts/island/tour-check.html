@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Ultra Water · Drone flight check</title>
+<style>
+  body{margin:0;background:#061923;color:#e1fcf4;font:14px/1.5 system-ui}
+  iframe{display:block;border:0;width:1920px;height:1080px;transform-origin:0 0}
+  main{overflow:hidden;margin:auto}
+  output{display:block;padding:10px 16px;white-space:pre-wrap;font-variant-numeric:tabular-nums}
+</style>
+<main><iframe title="Live flight" src="../Ultra-Water.html?inspect=1&amp;clean=1&amp;flythrough=1"></iframe></main>
+<output>Starting WebGPU…</output>
+<script>
+const frame=document.querySelector('iframe'),out=document.querySelector('output');
+function fit(){
+  const scale=Math.max(.01,Math.min(innerWidth/1920,(innerHeight-140)/1080));
+  frame.style.transform='scale('+scale+')';
+  frame.parentElement.style.cssText='width:'+1920*scale+'px;height:'+1080*scale+'px';
+}
+fit(); window.addEventListener('resize',fit);
+
+const params=new URLSearchParams(location.search);
+const seconds=Number(params.get('seconds')),offset=Number(params.get('start'));
+const short=Number.isFinite(seconds)&&seconds>0,threshold=1.5*1000/60;
+const boot=performance.now(),chapters=new Set();
+let app,d,goal,start,previous,stamp,arrival,missed,updated=0,progress=0,wraps=0,warm=0;
+let samples=0,late=0,gaps=0,sum=0,worst=0,worstGap=0,errors=0,fault='',slowest='';
+let initialFocus,focused,focusChanges=0,hidden=0,done=false;
+const fmt=n=>n.toFixed(2);
+function report(state){
+  const canvas=app.viewer.canvas;
+  out.textContent=[
+    state+' · '+fmt(progress)+' / '+fmt(goal)+' s · '+d.chapter+' · '+chapters.size+' chapters · '+wraps+' wraps',
+    canvas.width+' × '+canvas.height+' · '+samples+' intervals · '+(sum?fmt(samples*1000/sum):'–')+' Hz · late > '+fmt(threshold)+' ms',
+    late+' late timestamps (max '+fmt(worst)+' ms) · '+gaps+' late arrivals (max '+fmt(worstGap)+' ms) '+slowest,
+    errors+' GPU errors · '+(app.query.missed-missed)+' missed queries · focus '+initialFocus+' → '+focused+' ('+focusChanges+' changes) · hidden '+hidden,
+    fault,done?[...chapters].join(' → '):''
+  ].filter(Boolean).join('\n');
+}
+function gpuError(e){
+  errors++; fault||=e.message||String(e);
+  if(done)report('Completed with GPU errors');
+}
+document.addEventListener('visibilitychange',()=>{if(start!==undefined&&!done&&document.hidden)hidden++;});
+function tick(ts){
+  const now=performance.now();
+  if(!app){
+    const w=frame.contentWindow;
+    if(!w.app||w.document.getElementById('startup')){
+      if(now-boot>120000){out.textContent='Startup timed out';return;}
+      return requestAnimationFrame(tick);
+    }
+    app=w.app; d=app.director;
+    if(!d||!(d.duration>0)){out.textContent='Flight unavailable';return;}
+    if(Number.isFinite(offset)&&offset>0)d.start(offset);
+    goal=short?seconds:d.duration;
+    const device=app.renderer.device;
+    device.addEventListener('uncapturederror',e=>gpuError(e.error));
+    device.lost.then(gpuError);
+    out.textContent='Warming up for 90 frames…';
+  }
+  if(warm<90){
+    if(++warm===90){
+      start=now; initialFocus=focused=document.hasFocus(); missed=app.query.missed;
+      previous=d.time; stamp=ts; arrival=now;
+    }
+    return requestAnimationFrame(tick);
+  }
+  // Keep the display timestamp and actual callback arrival independent of simulation time.
+  const interval=ts-stamp,gap=now-arrival;
+  samples++;sum+=interval;
+  if(interval>threshold)late++;
+  if(gap>threshold)gaps++;
+  worst=Math.max(worst,interval);
+  if(gap>worstGap){worstGap=gap;slowest='at '+d.chapter+' '+fmt(d.time)+' s';}
+  if(document.hasFocus()!==focused){focusChanges++;focused=!focused;}
+  if(d.time<previous)wraps++;
+  progress+=d.time-previous+(d.time<previous?d.duration:0);
+  previous=d.time; stamp=ts; arrival=now; chapters.add(d.chapter);
+  const complete=progress+1e-7>=goal&&(short||wraps>0);
+  done=complete||!d.playing||!Number.isFinite(progress)||(now-start)>1000*(goal*2+10);
+  if(done||now-updated>1000){
+    report(complete?'Complete':done?'Incomplete':'Flying'); updated=now;
+  }
+  if(!done)requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</html>

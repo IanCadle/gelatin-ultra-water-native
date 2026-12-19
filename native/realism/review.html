@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gelatin · Ultra Water · Native comparison</title>
+<style>
+:root{color-scheme:dark;--accent:#95eee0;--line:#34414a;--muted:#afc1c9;--bg:#0a1218}
+*{box-sizing:border-box}
+body{margin:0;color:#f2f6f9;background:var(--bg);font:15px/1.55 system-ui,sans-serif}
+main{width:min(94vw,154vh,1920px);margin:0 auto;padding:26px 0}
+header,footer,.control,nav,.modes{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header,footer,nav{justify-content:space-between}
+h1{font-weight:580;letter-spacing:-.04em;font-size:clamp(24px,2vw,32px);margin:0}
+small{font-size:11px;letter-spacing:.18em;color:var(--accent);text-transform:uppercase;font-weight:600}
+button,select,a{background:#13202a;border:1px solid var(--line);border-radius:7px;padding:9px 14px;font:inherit;color:inherit;text-decoration:none;cursor:pointer}
+button:hover,a:hover,select:hover{border-color:var(--accent)}
+button[aria-pressed=true]{background:var(--accent);color:#082521;border-color:transparent;font-weight:600}
+:focus-visible{outline:3px solid #fed28f;outline-offset:3px}
+figure{margin:18px 0 15px;background:#151e26;position:relative;aspect-ratio:16/9;border-radius:9px;overflow:hidden;user-select:none}
+figure img{width:100%;position:absolute;inset:0;pointer-events:none}
+#before{clip-path:inset(0 calc(100% - var(--at)) 0 0)}
+#divider{position:absolute;inset:0 auto 0 var(--at);width:2px;background:#fff;box-shadow:0 0 4px #0008;pointer-events:none}
+#divider b{position:absolute;left:1px;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:white;color:#17333a;font-size:21px;line-height:40px;text-align:center;width:40px;box-shadow:0 1px 8px #0006}
+#split{position:absolute;inset:0;width:100%;height:100%;margin:0;cursor:ew-resize;opacity:0}
+figure:focus-within{outline:3px solid var(--accent)}
+figure span{position:absolute;left:16px;top:16px;background:#081218db;padding:5px 12px;border-radius:5px;font-size:13px;pointer-events:none}
+figure #newLabel{left:auto;right:16px}
+footer{border-top:1px solid var(--line);color:var(--muted);font-size:13px;margin:19px 0;padding-top:14px}
+#frame{font-variant-numeric:tabular-nums;font-weight:500}
+#detail{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#detail a{font-size:14px}
+#raw{font-size:13px;border:0;color:var(--accent);padding:6px 0;background:none}
+@media(max-width:700px){main{padding:14px 0}button,select{font-size:14px;padding:8px 10px}figure span{font-size:11px;top:8px;left:8px}figure #newLabel{right:8px}}
+</style>
+<main>
+<header>
+<div><small>Gelatin &nbsp; / &nbsp; Windows &nbsp; · &nbsp; DirectX 12</small><h1>Ultra Water</h1></div>
+<div class="control"><button id="previous" aria-label="Previous frame">←</button><select id="frame" aria-label="Camera and frame"></select><button id="next" aria-label="Next frame">→</button></div>
+</header>
+<figure id="stage" style="--at:46%">
+<img id="after" alt="Native Realism"><img id="before" alt="Original native">
+<span id="oldLabel">Original native</span><span id="newLabel">Realism</span>
+<div id="divider"><b>↔</b></div>
+<input type="range" min="0" max="100" id="split" value="46" aria-label="Percentage showing the original">
+</figure>
+<nav>
+<div class="modes"><button data-at="100">Original</button><button data-at="50">Compare</button><button data-at="0">Realism</button></div>
+<div id="detail"><small>Close-ups</small></div>
+</nav>
+<footer>
+<span id="status" aria-live="polite"></span>
+<span>Drag to compare. Use the frame menu to change views.</span>
+<a id="raw" target="_blank" rel="noopener">Open Realism PNG ↗</a>
+</footer>
+</main>
+<script>
+const pairs=/*SHOTS*/[], details=/*DETAILS*/[];
+const get=id=>document.getElementById(id);
+const menu=get('frame'), split=get('split');
+for (const [i,p] of pairs.entries()) menu.add(new Option(p.title,String(i)));
+for (const label of details) {
+  const a=document.createElement('a');
+  a.textContent=label.replace('-',' ');
+  a.href=label+'.png';a.target='_blank';a.rel='noopener';
+  get('detail').append(a);
+}
+function view(index) {
+  const i=(index+pairs.length)%pairs.length,p=pairs[i];menu.selectedIndex=i;
+  get('before').src='Before/'+p.file;
+  get('after').src=get('raw').href='After/'+p.file;
+  get('status').textContent=(i+1)+' / '+pairs.length+' matched frames  ·  1920 × 1080';
+}
+function change(value) {
+  const n=Number(value); split.value=n;
+  get('stage').style.setProperty('--at',n+'%');
+  get('oldLabel').hidden=n<16;get('newLabel').hidden=n>84;
+  get('divider').hidden=!n||n===100;
+  for(const btn of document.querySelectorAll('[data-at]')) btn.setAttribute('aria-pressed',Number(btn.dataset.at)===(n===0||n===100?n:50));
+}
+get('next').onclick=()=>view(menu.selectedIndex+1);
+get('previous').onclick=()=>view(menu.selectedIndex-1);
+menu.onchange=()=>view(menu.selectedIndex);
+split.oninput=()=>change(split.value);
+for(const btn of document.querySelectorAll('[data-at]')) btn.onclick=()=>change(btn.dataset.at);
+change(46);view(0);
+</script>
+</html>

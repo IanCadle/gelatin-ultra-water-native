@@ -1,0 +1,81 @@
+<!doctype html><meta charset="utf-8">
+<title>Island approach check</title>
+<style>
+body{font:14px system-ui;background:#071920;color:white;margin:0}
+iframe{position:absolute;width:1920px;height:1080px;transform:scale(.001);transform-origin:0 0;border:0}
+output{display:block;padding:10px 20px;white-space:pre-line}
+canvas{display:block;width:min(100%,1200px)}
+</style>
+<iframe title="Test camera"></iframe>
+<output>Loading the test camera…</output>
+<canvas width="1440" height="984"></canvas>
+<script type="module">
+// Inspect a uniform dolly at constant sun angle, then compare close-ups
+// on either side of the grotto. Nothing is captured to disk.
+const frame=document.querySelector('iframe'),info=document.querySelector('output');
+const sheet=document.querySelector('canvas').getContext('2d');
+const scratch=document.createElement('canvas');
+scratch.width=scratch.height=160;
+const crop=scratch.getContext('2d',{willReadFrequently:true});
+const old=new URLSearchParams(location.search).has('before');
+frame.src=(old?'./Before.html':'../Ultra-Water.html')+'?desktop=1&capture=1&clean=1&fixed=1&inspect=1&view=Crown+detail';
+const load=new Promise(r=>frame.onload=r);
+async function check(){
+  await load;
+  const w=frame.contentWindow;
+  for(let n=0;!w.app?.advance&&n<800;n++)await new Promise(r=>setTimeout(r,150));
+  const app=w.app;
+  if(!app?.advance)throw Error('Capture mode required');
+  await app.advance(5);
+  const queue=app.renderer.device.queue,submit=queue.submit;
+  let size=0,index=-1;
+  const canvas=app.viewer.canvas,scale=canvas.height/1080;
+  queue.submit=function(...args){
+    submit.apply(this,args);
+    const side=Math.round(size*scale);
+    if(size)crop.drawImage(canvas,(canvas.width-side)/2,(canvas.height-side)/2,side,side,0,0,160,160);
+    if(index>=0){
+      const x=(index%4)*360,y=Math.floor(index/4)*246;
+      sheet.drawImage(canvas,0,0,canvas.width,canvas.height,x,y,360,203);
+      sheet.fillStyle='white';sheet.font='16px system-ui';
+      sheet.fillText(size?Math.round(distance)+' m':'Rock '+(index-11),x+12,y+227);
+    }
+  };
+  let distance=0,previous=0,peak=0,where=0,means=[];
+  const samples=[45,39,35,32,29,26,24,22,20,17,13,9];
+  const target=[11.1,80.7,-121.9];
+  for(let i=0;i<=400;i++){
+    distance=48-i*.1;
+    index=samples.findIndex(d=>Math.abs(distance-d)<.01);
+    size=Math.min(1050,6750/distance);
+    const eye=[11.1-.65*distance,80.7+.1*distance,-121.9+.76*distance];
+    app.controls.lookAt(eye,target);
+    const result=await app.advance(1);
+    if(Math.abs(result.eye[1]-eye[1])>.01)throw Error('Terrain obstructed approach at '+distance+'m');
+    const p=crop.getImageData(0,0,160,160).data;
+    let sum=0;
+    for(let j=0;j<p.length;j+=4)sum+=.2126*p[j]+.7152*p[j+1]+.0722*p[j+2];
+    const mean=sum/(160*160);
+    if(!mean)throw Error('No frame');
+    const delta=Math.abs(previous-mean);
+    if(i&&delta>peak){peak=delta;where=distance;}
+    previous=mean;
+    if(index>=0)means.push(mean.toFixed(1));
+    if(i%40===0)info.textContent='Approaching the crown '+i+' / 400';
+  }
+  size=0;
+  app.setView('West approach');
+  for(const [j,[eye,target]] of [
+    [[-86.35,12.1,212.6],[-89.64,10.11,212.67]],
+    [[-88.55,20.4,220.2],[-91.67,18.36,220.12]],
+    [[-92.7,9.6,169.8],[-95.80,7.63,169.83]],
+    [[-106.34,14.20,184.21],[-106.58,13.346,183.754]],
+  ].entries()){
+    app.controls.lookAt(eye,target);index=12+j;
+    await app.advance(2);
+  }
+  queue.submit=submit;
+  info.textContent='Complete · '+(old?'Before':'Current')+' · Largest crown luma change over 0.1 m was '+peak.toFixed(2)+' / 255 at '+where.toFixed(1)+' m.\n'+means.join(' · ');
+}
+check().catch(e=>info.textContent=e.message);
+</script>

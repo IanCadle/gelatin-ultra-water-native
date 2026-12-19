@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ultra Water · Island review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;width:min(1360px,94%);background:#081619;color:#f4fbfa;font:15px/1.5 system-ui,sans-serif;color-scheme:dark;padding-bottom:4em}
+header,nav,footer,summary{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{padding:26px 0 20px}h1{font-size:clamp(24px,3.3vw,42px);letter-spacing:-.045em;line-height:1.1;margin:.16em 0 0}
+small,output{color:#93bcb9;font:600 12px system-ui;letter-spacing:.12em}
+a{color:#98e5c9;text-decoration:none}a:hover{text-decoration:underline}
+.go,button,select{font:inherit;font-weight:580;padding:9px 14px;color:inherit;border-radius:9px;background:#193336;border:1px solid #ffffff15;cursor:pointer}
+.go{color:#042b26;background:#a3f1d5;padding:11px 17px}
+button:hover,select:hover{background:#275054}
+figure{margin:0;border:1px solid #ffffff22;border-radius:14px;background:#102428;overflow:hidden}
+img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain}
+nav{padding:12px 14px}nav div{display:flex;align-items:center;gap:6px}
+select{max-width:46vw}nav a{margin-left:auto}
+details{margin:20px 0;border-block:1px solid #ffffff24;padding:18px 0}
+summary{cursor:pointer;font-size:19px;font-weight:600}summary span{font-size:14px;color:#a6c3c3;font-weight:400}
+details summary:after{content:'+'}details[open] summary:after{content:'−'}
+p,footer{color:#b4cbce;font-size:14px}p{max-width:94ch}
+.scroll{overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;font-variant-numeric:tabular-nums;text-align:right;font-size:14px}
+td,th{padding:9px 12px;border-bottom:1px solid #ffffff14}th{color:#a0bcbf;background:#11272a;font-size:13px}
+td:first-child,th:first-child{text-align:left}
+@media(max-width:680px){header{padding-top:14px}.go{font-size:14px}nav{gap:8px;padding:9px}nav a{font-size:13px;margin:0}button,select{padding:7px 9px}output{font-size:11px}}
+</style>
+<header>
+  <div><small>GELATIN &nbsp; / &nbsp; ULTRA WATER</small><h1>From ridge to reef</h1></div>
+  <a class="go" id="live" href="Live.html">Explore live ↗</a>
+</header>
+<figure>
+  <a id="full" aria-label="Open full-resolution capture"><img alt=""></a>
+  <nav aria-label="Camera views">
+    <div><button id="prev" aria-label="Previous photo">←</button>
+    <select aria-label="Photo"></select>
+    <button id="next" aria-label="Next photo">→</button></div>
+    <output></output>
+    <a href="#performance">Frame timings ↓</a>
+  </nav>
+</figure>
+<details open id="performance">
+  <summary>Browser performance <span>1920 × 1080 &nbsp; · &nbsp; 4× MSAA &nbsp; · &nbsp; {VRAM} MiB peak</span></summary>
+  <p>The {COUNT}-view GPU profile averaged <strong>{PROFILE} FPS</strong> over {SHORT} frames per camera. The longer run averaged
+  <strong>{NORMAL} FPS</strong> over {LONG} frames per camera on {ROUTES} routes with profiling off. Both measure uncapped rendering speed.</p>
+  <p>Across {CALLBACKS} display callbacks we recorded {PACING}.
+  A gap above 1.5 times the median refresh interval counts as late. A dash means that camera was outside the corresponding run.</p>
+  {REPEAT}
+  <div class="scroll"><table><thead><tr><th>Live camera ↗</th><th>Profile FPS</th><th>GPU mean ms</th>
+    <th>GPU p99 ms</th><th>Uncapped FPS</th><th>Late timestamps</th><th>Late arrivals</th></tr></thead>
+    <tbody>{ROWS}</tbody></table></div>
+</details>
+<footer><span>WebGPU &nbsp; / &nbsp; build {BUILD}</span><a href="Review.html">Previous build and film</a></footer>
+<script>
+const views={VIEWS};
+const select=document.querySelector('select');
+for(const v of views)select.add(new Option(v.name,v.name));
+function show(index){
+  index=(index+views.length)%views.length;
+  const v=views[index],image=document.querySelector('img');
+  image.src=v.src;image.alt=v.name;select.selectedIndex=index;
+  document.getElementById('full').href=v.src;
+  document.getElementById('live').href='Live.html?view='+encodeURIComponent(v.name);
+  document.querySelector('output').textContent=(index+1)+' / '+views.length;
+  const url=new URL(location.href);url.searchParams.set('view',v.name);history.replaceState(null,'',url);
+}
+select.onchange=()=>show(select.selectedIndex);
+document.getElementById('prev').onclick=()=>show(select.selectedIndex-1);
+document.getElementById('next').onclick=()=>show(select.selectedIndex+1);
+window.addEventListener('keydown',e=>{
+  if(e.target===select||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight')show(select.selectedIndex+(e.key==='ArrowLeft'?-1:1));
+});
+const start=new URL(location.href).searchParams.get('view');
+show(Math.max(0,views.findIndex(v=>v.name===start)));
+</script>
+</html>

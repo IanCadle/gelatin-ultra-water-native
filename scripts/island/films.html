@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ultra Water · Gelatin</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#a5f5dc}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at 50% -20%,#14373f,transparent 70%),#06151c;color:#eefbff;font:14px system-ui,sans-serif}
+main{width:min(94vw,1440px,max(680px,calc((100svh - 176px)*16/9)));padding:18px 0}
+header,footer,nav,h1,a{display:flex;align-items:center}
+header,footer{justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin-bottom:16px}
+h1{font-size:clamp(18px,2.3vw,24px);font-weight:650;letter-spacing:-.04em;margin:0;gap:10px}
+h1 svg{width:32px;fill:var(--mint)}
+h1 span{color:#b9ced0;border-left:1px solid #ffffff38;padding-left:12px;margin-left:3px;font-weight:450}
+a{min-height:42px;gap:9px;text-decoration:none;font-weight:600;color:inherit;border-radius:9px;white-space:nowrap}
+a:focus-visible,video:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+a svg{width:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+header a{color:var(--mint)}
+header a:hover{text-decoration:underline;text-underline-offset:.3em}
+video{width:100%;aspect-ratio:16/9;display:block;background:#02090d;border-radius:12px;box-shadow:0 12px 44px #0004}
+footer{margin-top:18px}
+nav{border:1px solid #ffffff26;border-radius:13px;background:#ffffff06;gap:4px;padding:4px}
+nav a{padding:0 16px;color:#c7dbdf}
+nav span{font-variant-numeric:tabular-nums;font-size:12px;font-weight:500;opacity:.8}
+nav a:hover{background:#ffffff12}
+nav a[aria-current]{color:#06242a;background:var(--mint)}
+#save{padding:0 16px;border:1px solid #ffffff38}
+#save:hover{background:#ffffff12}
+[hidden]{display:none}
+#notice{color:#ffdcb3}
+@media(max-width:600px){
+  header a{font-size:13px;gap:4px}
+  h1{gap:7px}
+  h1 svg{width:26px}
+  h1 span{padding-left:8px}
+  nav,nav a,#save{flex:1;justify-content:center}
+  nav a{padding:0 9px}
+  footer{flex-direction:column;align-items:stretch}
+}
+@media(max-width:370px){h1 span{display:none}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>
+      <svg viewBox="0 0 52 39" aria-hidden="true"><path d="M0 24C16 24 17 0 37 0C47 0 51 6 52 13C44 7 33 11 34 18C35 24 43 25 50 24C38 31 26 24 29 14C30 9 36 6 40 6C25 3 22 28 0 28ZM0 34C15 34 22 28 25 20C29 29 35 35 52 33L52 37C37 39 29 34 25 28C19 35 11 38 0 38Z"/></svg>
+      Gelatin <span>Ultra Water</span>
+    </h1>
+    <a href="Live.html">Open live island <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4M5 4h11v11"/></svg></a>
+  </header>
+  <video controls playsinline preload="metadata" poster="Island-poster.webp"></video>
+  <p id="notice" role="status" hidden>This film couldn’t load. Check that its MP4 is in the same folder as this page.</p>
+  <footer>
+    <nav aria-label="Choose a film">
+      <a href="?film=trailer" id="trailer">Trailer <span>1:00</span></a>
+      <a href="?film=flight" id="flight">Drone flight <span>6:36</span></a>
+    </nav>
+    <a id="save" download hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v11M5 8l5 5 5-5M2 13v4h16v-4"/></svg>
+      Download MP4
+    </a>
+  </footer>
+</main>
+<script>
+const flight=new URLSearchParams(location.search).get('film')==='flight';
+const link=document.getElementById(flight?'flight':'trailer');
+const name=flight?'Drone flight':'Trailer';
+const file=flight?'Ultra-Water-Drone-Flight.mp4':'Ultra-Water-Trailer.mp4';
+const video=document.querySelector('video'),save=document.getElementById('save');
+document.title='Ultra Water · '+name+' · Gelatin';
+link.setAttribute('aria-current','page');
+video.setAttribute('aria-label','Ultra Water '+name);
+save.href=file;
+save.setAttribute('aria-label','Download MP4 · '+name);
+video.addEventListener('loadedmetadata',()=>{save.hidden=false});
+video.addEventListener('error',()=>{
+  save.hidden=true;
+  document.getElementById('notice').hidden=false;
+});
+video.src=file;
+</script>
+</body>
+</html>

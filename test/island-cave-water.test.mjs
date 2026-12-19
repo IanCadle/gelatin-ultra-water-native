@@ -68,6 +68,22 @@ test('the cave and macro pipelines are prebuilt and active only on the cave rout
   assert.equal(draw(),ocean.caveCaps);
   ocean.inCave=false;
   assert.equal(draw(),ocean.capSurface);
+  ocean.caveApproach=true;
+  assert.equal(draw(),ocean.caveCaps);
+  ocean.closeFoam=false;
+  assert.equal(draw(),ocean.caveSurface);
+});
+
+test('both cave variants fade every local water contribution before switching pipelines',()=>{
+  for(const source of [cave,capCave]){
+    assert.match(source,/let approach=smoothstep\(-181\.,-157\.,eye\.x\)/);
+    assert.ok(source.includes('1.-smoothstep(-55.,-5.,eye.x)'));
+    assert.ok(source.includes('1.-smoothstep(30.,54.,abs(eye.y-186.))'));
+    for(const effect of ['let roof=approach*','let shoal=cavern.approach*',
+        'slope+=cavern.approach*','foam=max(foam,cavern.approach*']){
+      assert.ok(source.includes(effect),effect);
+    }
+  }
 });
 
 test('shoal refraction approaches each viewport edge continuously without crossing it',()=>{

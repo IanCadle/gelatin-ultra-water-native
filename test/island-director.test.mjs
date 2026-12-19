@@ -28,6 +28,26 @@ test('the live tour covers every camera once, without selecting new scenes betwe
   assert.throws(()=>d.start(-1),RangeError);
 });
 
+test('the pier-first movie is one continuous lap through the clock wrap',()=>{
+  let starts=0,last,pose;
+  const d=createDirector({begin(){starts++;},change(){},stage(){},pose(frame){pose=frame;}});
+  d.start(192);
+  const first=[...pose.eye];
+  assert.equal(d.chapter,'Pier landing');
+  for(let frame=1;frame<=396*60;frame++){
+    last=[...pose.eye];
+    d.step(1/60);
+    if(frame===5*60+1)assert.ok(pose.eye[1]<-1);
+    if(frame===25*60+1)assert.equal(d.chapter,'Beach walk');
+    if(frame===237*60+1)assert.equal(d.chapter,'Sea cave');
+    if(Math.abs(frame-204*60)<10){
+      assert.ok(Math.hypot(...last.map((v,i)=>v-pose.eye[i]))<.4);
+    }
+  }
+  assert.equal(starts,1);
+  assert.ok(first.every((v,i)=>Math.abs(v-pose.eye[i])<1e-6));
+});
+
 test('tree patch rejection never removes a contributing level for any root or view direction',()=>{
   const roots=[{x:0,y:12,z:0},{x:1,y:16,z:12},{x:-4,y:6,z:3}];
   for(const leafRange of [14,22])for(const grass of [false,true]){

@@ -1,6 +1,10 @@
 // Shared frame for the cut in the western headland, both GPU cameras
 // and the workers that bake the coast. +Z enters the cliff from the sea.
 export const west=-104,north=186;
+// Water is visible from much farther offshore than spray or drips.
+// Share the outside limits between pipeline selection and the optical
+// falloff so the ocean and cave shaders agree at the switch.
+export const inletWater={back:west-77,sea:west+99,side:54};
 export function world([x,y,z]){
   return [west-z,y,north+x].map(v=>+v.toFixed(5));
 }
@@ -106,7 +110,7 @@ export function headlandScale(emit,extend=false){
 // Graded shoulders overlap both flanks and rise into the existing ridge.
 // Emitted verbatim, with the global frame translated by the build stage.
 export function inletHeight(across,depth,h){
-  if(depth< -29||depth>77||Math.abs(across)>63)return h;
+  if(depth< -76||depth>77||Math.abs(across)>63)return h;
   const s=(a,b,x)=>{
     const q=Math.max(0,Math.min(1,(x-a)/(b-a)));
     return q*q*(3-2*q);
@@ -115,7 +119,14 @@ export function inletHeight(across,depth,h){
   const flank=Math.abs(offset);
   const behind=depth+.14*across;
   const spur=s(-21,23,across);
-  const coast=s(-29,-18,depth)*(1-s(48,77,depth))*(1-s(42,63,flank));
+  // The old eleven-metre ramp formed a submerged lip. At grazing angles
+  // its crest hid the channel floor and drew a straight line across the
+  // bay. Carry the channel out over the sandy shelf, tapering it away
+  // before dry ground and keeping the original cliff and beach heights.
+  const sweep=4.6*Math.sin(.13*across)+2.4*Math.sin(.35*across+.7);
+  const shelf=s(-74+sweep,-20,depth)*(1-s(19,49,flank))*(1-s(-.72,-.05,h));
+  const apron=s(-29,-18,depth);
+  const coast=(apron+(1-apron)*shelf)*(1-s(48,77,depth))*(1-s(42,63,flank));
   const pitch=.21*depth+.38*across;
   const joint=1.08*Math.sin(pitch)+.74*Math.sin(.68*depth-.31*across);
   const cleft=Math.abs(Math.sin(.37*depth-.181*across+.5*joint));
@@ -137,7 +148,7 @@ export function inletHeight(across,depth,h){
   const notch=s(9,14,across)*(1-s(17.5,23,across));
   const limit=Math.max(toe,-11.83+3.18*notch);
   const front=s(limit,Math.max(limit+7.4,toe+14.5-6.2*spur),depth);
-  const waterbed=-3.73+.26*joint;
+  const waterbed=-3.73+(.036+.224*s(-22,-9,depth))*joint;
   const recede=s(39,50,across)*(1-s(-1,31,depth));
   const terrace=high*shoulder*(1-.94*recede);
   const seam=front*(1-front)*4;

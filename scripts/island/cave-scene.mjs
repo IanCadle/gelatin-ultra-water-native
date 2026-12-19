@@ -1,5 +1,5 @@
 import {poses} from './inspect.mjs';
-import {world,west,north,inletHeight,headlandGroves} from './cave-site.mjs';
+import {world,west,north,inletHeight,headlandGroves,inletWater} from './cave-site.mjs';
 import {crustWGSL} from './cave-outcrop.mjs';
 
 // Web-only selectable camera. Keep the original tour, chapter lengths
@@ -126,7 +126,9 @@ ${reflected}
   edit('f[208] = spray.params.amount;',`f[208] = spray.params.amount *
     (surface.inCave ? Math.min(1,Math.max(.034,(cam.eye[0]-(${west})+1)/14)) : 1);`);
   edit('  _activeCam = cam;',`  _activeCam = cam;
-  surface.inCave=!terrain.inland && Math.abs(cam.eye[0]-(${west-14}))<63 && Math.abs(cam.eye[2]-${north})<54;`);
+  surface.inCave=!terrain.inland && Math.abs(cam.eye[0]-(${west-14}))<63 && Math.abs(cam.eye[2]-${north})<54;
+  surface.caveApproach=cam.eye[0]>${inletWater.back} && cam.eye[0]<${inletWater.sea} &&
+    Math.abs(cam.eye[2]-${north})<${inletWater.side};`);
   edit('const sceneSun = {',`const sceneSun = {
   'Sea cave': [75, 130, .245],`);
   edit('const presets = {',`const presets = {

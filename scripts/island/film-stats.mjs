@@ -17,6 +17,7 @@ assert.ok(intervals.every(x=>Number.isFinite(x)&&x>=0));
 assert.equal(film.adapter.device,run.adapter.device);
 assert.match(film.adapter.device,/RTX 3060$/);
 assert.equal(film.htmlSha256,run.htmlSha256);
+assert.equal(film.startAt??0,run.startAt??0,'The FPS replay must start at the same point as the film');
 const lines=[
   '[Script Info]','ScriptType: v4.00+','PlayResX: 1920','PlayResY: 1080','WrapStyle: 2',
   'ScaledBorderAndShadow: yes','YCbCr Matrix: TV.709','','[V4+ Styles]',
@@ -55,8 +56,8 @@ if(!process.argv.includes('--titles-only')){
   assert.ok(!existsSync(join(out,name)),'Move previous stats export before encoding');
   const f=spawnSync('ffmpeg',['-nostdin','-hide_banner','-loglevel','error','-y','-threads','6',
     '-i',join(dir,name),'-vf','ass=Counters.ass','-map','0:v','-map','0:a','-c:a','copy',
-    '-c:v','h264_nvenc','-preset','p5','-tune','hq','-rc','vbr','-cq','16','-b:v','0',
-    '-maxrate','36M','-bufsize','72M','-profile:v','high','-g','120','-bf','3',
+    '-c:v','h264_nvenc','-preset','p6','-tune','hq','-rc','vbr','-cq','14','-b:v','0',
+    '-maxrate','60M','-bufsize','120M','-profile:v','high','-g','120','-bf','3',
     '-spatial-aq','1','-temporal-aq','1','-rc-lookahead','20','-pix_fmt','yuv420p',
     '-color_range','tv','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709',
     '-metadata','comment=WebGPU render FPS from uncapped RTX 3060 offscreen replay at 1080p. Main-view triangles sampled every quarter second. Playback at 60 FPS.',

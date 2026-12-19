@@ -63,7 +63,9 @@ fn shaftLight(p:vec3f,eye:vec3f,sunLocal:vec3f,sunRGB:vec3f)->vec3f{
              +dot(gaps,vec4f(.0076,.0037,.0048,.0056));
   let dist=length(ray);
   let fwd=max(0.,-dot(ray,sunLocal)/max(.001,dist));
-  let phase=.78+1.47*fwd*fwd;
+  // Preserve the narrow sunbeams while limiting backlit veiling glare
+  // across the wet rock and the two falls on the turn inside the pool.
+  let phase=.59+.84*fwd*fwd;
   return sunRGB*vec3f(.73,.95,1.)*(density*dist*phase*smoothstep(.06,.38,sunLocal.y));
 }
 `;

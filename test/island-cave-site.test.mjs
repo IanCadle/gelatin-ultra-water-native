@@ -50,8 +50,20 @@ test('both sea cliffs join higher ground behind the cave, leaving the rest of th
       assert.ok(height(x,z)>10,'disconnected back wall at '+[x,z]);
     }
   }
-  for(const [u,v] of [[-64,27],[64,17],[14,78],[14,-30]]){
+  for(const [u,v] of [[-64,27],[64,17],[14,78],[14,-76]]){
     for(const h of [-2.12,0,4.6,16.3])assert.equal(inletHeight(u,v,h),h);
+  }
+});
+
+test('the submerged approach has no sharp sill across the camera path',()=>{
+  for(const height of [heightAt,islandHeight]){
+    for(let across=-12;across<=12;across+=2){
+      const bed=d=>height(west-d,north+across);
+      for(let d=-50;d<=-20;d++){
+        assert.ok(Math.abs(bed(d)-bed(d-1))<.14,'steep inlet at '+[across,d]);
+      }
+      for(let d=-74;d<=-30;d++)assert.equal(inletHeight(across,d,.2),.2);
+    }
   }
 });
 

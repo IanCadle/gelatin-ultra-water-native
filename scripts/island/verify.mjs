@@ -4,6 +4,8 @@
 //   --flight [--quick] [--frames=120,240,...] for sheets, or --flight --video.
 //   --flight --video --film60 records every tick of the live route via NVENC.
 //   --route-fps measures the same route uncapped, without encoding or snapshots.
+//   --start-at=192 rotates a full lap to begin at the pier. Match both passes.
+//   --flight --stills --frames=1,120,... exports full-resolution reference PNGs.
 //   Frame numbers are at 60 Hz. Quick seeks only exercise the last two ticks.
 //   For benchmarks use a single --frames=N and optionally --warmup=N --runs=N.
 // Runs the exact standalone browser module and embedded material bytes. The
@@ -22,7 +24,7 @@ import {poses as grainViews} from './inspect.mjs';
 const flag={type:'boolean'},value={type:'string'};
 const {positionals,values:opts}=parseArgs({allowPositionals:true,options:{
   quick:flag,bench:flag,full:flag,video:flag,mobile:flag,check:flag,inspect:flag,backend:value,
-  flight:flag,film60:flag,'route-fps':flag,views:value,frames:value,warmup:value,runs:value,
+  flight:flag,film60:flag,'route-fps':flag,'start-at':value,stills:flag,views:value,frames:value,warmup:value,runs:value,
 }});
 assert.ok(positionals.length<=2,'Expected the HTML and output directory');
 const [input='preview/Ultra-Water.html',folder='preview/WaterReview']=positionals;
@@ -31,6 +33,10 @@ assert.ok(modes.length<=1,'Select a single test mode');
 const mode=modes[0]??'capture',timed=!!(opts.bench||opts.full);
 const film=!!opts.film60;
 const routeFps=!!opts['route-fps'];
+const startAt=Number(opts['start-at']??0);
+assert.ok(Number.isSafeInteger(startAt)&&startAt>=0&&startAt<396&&(!startAt||opts.flight||routeFps),
+  '--start-at expects a whole second within the flight');
+if(opts.stills)assert.ok(opts.flight&&opts.frames&&!opts.video,'Use --stills with --flight and --frames');
 if(routeFps){
   assert.ok(!opts.views&&!opts.frames&&!opts.runs&&!opts.warmup,'--route-fps covers the full drone flight once');
   opts.inspect=true;
@@ -87,7 +93,7 @@ const targets={
 const schedule=opts.flight?{'Beach walk':frames??[]}:Object.fromEntries((selected??(opts.quick?trial:views)).map(view=>[
   view,opts.video?Array.from({length:30*(seconds[view]??4)},(_,i)=>2*i+1):frames??(opts.quick?[1]:targets[view]??[1,100])
 ]));
-const meta={host,htmlSha256:digest,mode,inspect:!!opts.inspect,flight:opts.flight};
+const meta={host,htmlSha256:digest,mode,inspect:!!opts.inspect,flight:opts.flight,startAt};
 // QA only. Reuse the dry strand lighting and camera controls at a
 // shorter distance. Neither the public view list nor the bundle changes.
 const poses=opts.inspect&&!opts.video&&!timed?grainViews:{};
@@ -119,7 +125,7 @@ edit('app.setView(view);\n      let previous = 0;',`app.setView(actual);
       let previous = 0;`);
 edit('for (const frame of targets[view] ?? [60]) {','for (const frame of schedule[view]) {');
 edit('if (result.view !== view || result.mapFailures)', 'if(pose&&result.view===actual)result.view=view;\n        if (result.view !== view || result.missed || result.mapFailures)');
-const sheets=opts.flight&&!opts.video&&!routeFps,encode=sheets||opts.video;
+const sheets=opts.flight&&!opts.video&&!routeFps&&!opts.stills,encode=sheets||opts.video;
 const step=film?1:opts.video?2:120;
 if(routeFps){
   // Use the application's rolling completion fences. Only the benchmark
@@ -132,11 +138,12 @@ if(routeFps){
     const d=app.director;
     if(!(d?.duration>0))throw Error('Flight director unavailable');
     const n=Math.round(d.duration*60);
-    d.start(0);
+    d.start(${startAt});
     await window.runBenchmark(120);
-    d.start(0);
+    d.start(${startAt});
     const report=await window.runBenchmark(n);
-    if(!d.playing||Math.min(d.time,d.duration-d.time)>.001||report.simulationStepSeconds!==1/60||
+    const error=Math.abs(d.time-${startAt});
+    if(!d.playing||Math.min(error,d.duration-error)>.001||report.simulationStepSeconds!==1/60||
        report.frames!==n||report.samples.length!==n||report.readError)throw Error('Incomplete drone replay');
     const {ms,fps,readback,width,height,resolution,msaa,reflections,reflectionScale}=report;
     if(width!==1920||height!==1080||resolution!==1||msaa!==4||!reflections||
@@ -156,9 +163,9 @@ if(routeFps){
   edit('app.setView(actual);',`const d=app.director;
       if(!(d?.duration>0))throw Error('Flight director unavailable');
       if(!schedule[view].length)schedule[view]=Array.from({length:Math.ceil(d.duration*60/${step})},(_,i)=>${film?1:2}+i*${step});
-      ${opts.quick?'':'d.start(0);'}`);
+      ${opts.quick?'':'d.start('+startAt+');'}`);
   edit('const result = await app.advance(frame - previous);',`
-        ${opts.quick?'d.start(Math.max(0,frame-2)/60);':''}
+        ${opts.quick?'d.start('+startAt+'+Math.max(0,frame-2)/60);':''}
         const result=await app.advance(${opts.quick?'Math.min(2,frame)':'frame-previous'});
         Object.assign(result,{frame,chapter:d.chapter,time:d.time});
         ${film?`result.waterHeight=app.camWater();
@@ -166,7 +173,7 @@ if(routeFps){
           const {speed,throttle,waterSpeed,contact,body}=app.pilot;
           result.boat={speed,throttle,waterSpeed,contact,body:{pos:Array.from(body.pos)}};
         }`:''}
-        const delta=Math.abs(d.time-frame/60%d.duration);
+        const delta=Math.abs(d.time-(${startAt}+frame/60)%d.duration);
         if(!d.chapter||!(Math.min(delta,Math.abs(delta-d.duration))<.001))throw Error('Flight clock mismatch at '+frame+' got '+d.time);`);
 }
 const movie=film?'Ultra-Water-Drone-Flight.mp4':opts.flight?'Flight.mp4':'Water.mp4';
@@ -180,8 +187,8 @@ if(encode){
     'settb=1/30,setpts=N,tile=4x5';
   const codec=sheets?['-vf',filter,'-q:v','2','-pix_fmt','yuvj444p']:
     film?['-vf','scale=out_range=tv:out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p,setsar=1',
-      '-c:v','h264_nvenc','-preset','p6','-tune','hq','-rc','vbr','-cq','16','-b:v','0',
-      '-maxrate','36M','-bufsize','72M','-profile:v','high','-g','120','-bf','3',
+      '-c:v','h264_nvenc','-preset','p6','-tune','hq','-rc','vbr','-cq','13','-b:v','0',
+      '-maxrate','68M','-bufsize','136M','-profile:v','high','-g','120','-bf','3',
       '-spatial-aq','1','-temporal-aq','1','-rc-lookahead','30',
       '-color_range','tv','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709',
       '-metadata','title=Gelatin | Ultra Water | Island Flight','-movflags','+faststart']:

@@ -5,6 +5,9 @@ export function rimPlants(points,add){
   for(let i=0;i<points.length;i+=8){
     const x=points[i],y=points[i+1],z=points[i+2],ny=points[i+4];
     if(ny<.3||y<4.25)continue;
+    // Leave the wet apron below the upper fall bare. Blades rooted on
+    // its edge used to poke through the spill and hide its rock contact.
+    if(y<7.2&&x>4.8&&x<7.95&&z>25.2&&z<28.6)continue;
     const r=Math.hypot(x-.8,z-19.74);
     if(r>7.5&&r<12.45&&y>14.1&&z<29.4)lamp.push(i);
     if(y<7.84&&z>7.2&&z<26.4&&Math.abs(x)>4.9&&x*points[i+3]<-1.65)wall.push(i);

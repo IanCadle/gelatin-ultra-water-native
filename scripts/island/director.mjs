@@ -50,6 +50,8 @@ export function transform(source,id){
   // light is extinguished the return tends toward diffuse blue skylight.
   // The normal scattering control ends at 0.5, below this dense regime.
   if(id==='engine/PostFX.js'){
+    // Keep the user's bloom setting intact when the camera leaves the vault.
+    edit('cf[3] = p.bloomStrength;', 'cf[3] = p.bloomStrength * (this.portalBloom ?? 1);');
     edit('col = col * T + returning * diffuse * integral * bounce;',`
   let suspension=smoothstep(.5,1.65,u_w.underParams.x);
   let radiance=mix(diffuse*bounce,vec3f(1.1,1.61,1.83)*(.86+.24*dir.y),suspension);
@@ -141,7 +143,10 @@ function clampCamera() {`);
   // direction when flying out of the skylight or taking manual control.
   edit('  post.params.exposure = ui.exposure * uwComp *',`  const portal=flightRamp(-92,-106,cam.eye[0])*flightRamp(33,13,cam.eye[1])*
     flightRamp(20,9,Math.abs(cam.eye[2]-186));
-  const flightEV=1.23+portal*(.31+.24*Math.max(0,-cam.forward[0])-1.23);
+  // Keep the bright skylight from veiling the basalt and the falling
+  // water. Meter the opening gradually, including the upward exit.
+  post.portalBloom=1-.79*portal;
+  const flightEV=1.23+portal*(.30+.17*Math.max(0,-cam.forward[0])-1.23);
   post.params.exposure = ui.exposure * uwComp * (director.active?flightEV:`);
   edit("((inspection[ui.view] ?? ui.view) === 'Beach walk' ? 1.23 : 1);",
        "((inspection[ui.view] ?? ui.view) === 'Beach walk' ? 1.23 : 1));");

@@ -46,6 +46,25 @@ test('terrain and cave shadow taps never bind a depth texture to a filtering sam
   assert.equal(crustWGSL.match(/textureLoad\(sunShadowTex,/g)?.length,4);
 });
 
+test('the cave film holds in damp recesses and loses resolved relief with distance',()=>{
+  const terms=['textureWeight','crest','cover','rough','polish','film'].map(name=>{
+    const expression=caveWGSL.match(new RegExp('let '+name+'=[^;]+;'));
+    assert.ok(expression,name);
+    return expression[0];
+  });
+  const sample=runInNewContext(`(relief,grain,wet,resolved=1,outside=0)=>{
+    const niche=.75,edge=.18,cavities=.86,slabPlate={a:.76},gritPlate={a:grain};
+    ${terms.join('\n')}
+    return {cover,film};
+  }`,{clamp:(v,a,b)=>Math.max(a,Math.min(v,b)),mix:(a,b,t)=>a+(b-a)*t});
+  assert.ok(sample(.38,.76,1).cover>sample(.62,.76,1).cover);
+  assert.ok(sample(.38,.76,1).film>sample(.62,.76,1).film);
+  assert.ok(sample(.5,.72,1).film>sample(.5,.82,1).film);
+  assert.equal(sample(.38,.72,0).film,0);
+  assert.equal(sample(.38,.76,1,0).film,sample(.62,.76,1,0).film);
+  assert.equal(sample(.38,.76,1,1,1).cover,sample(.62,.76,1,1,1).cover);
+});
+
 test('the two headland projection transforms retain metre scale on all three faces',()=>{
   for(const plate of ['CLIFF_BASE','CLIFF_BED']) {
     const matrix=crustWGSL.match(new RegExp('const '+plate+'=mat3x3f\\(([^;]+)\\);'))?.[1];

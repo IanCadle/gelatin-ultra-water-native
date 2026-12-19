@@ -1,7 +1,7 @@
 // The cavern uses the same simulated sea, absorption, wake and mirror.
 // Specialise the incident radiance and spring spray. A separate entry keeps
 // every instruction of the existing ocean shaders intact on other routes.
-import {west,north} from './cave-site.mjs';
+import {west,north,inletWater} from './cave-site.mjs';
 import {shaftWGSL} from './cave-shafts.mjs';
 const lighting=`
 ${shaftWGSL}
@@ -15,6 +15,7 @@ struct CavernLight {
   diffuse: vec3f,
   axis: vec2f,        // from the skylight beam at this surface elevation
   glow: f32,
+  approach: f32,
 }
 
 fn caveDir(w:vec3f)->vec3f {return vec3f(w.z,w.y,-w.x);}
@@ -32,8 +33,14 @@ fn caveMouth(p:vec3f,d:vec3f,cone:f32)->f32 {
 }
 fn caveLight(world:vec3f,sun:vec3f)->CavernLight {
   let p=vec3f(world.z-${north}.,world.y,${west}.-world.x);
+  // Reach full strength while the mouth is still distant. At the outer
+  // edge even the projected shoal and spring ripples must match open sea.
+  let eye=u_w.camPosTime.xz;
+  let approach=smoothstep(${inletWater.back}.,${west-53}.,eye.x)
+              *(1.-smoothstep(${west+49}.,${inletWater.sea}.,eye.x))
+              *(1.-smoothstep(30.,${inletWater.side}.,abs(eye.y-${north}.)));
   // The transition lies under the outer shelf, not across the chamber.
-  let roof=smoothstep(-4.83,1.72,p.z)*(1.-smoothstep(38.,49.,p.z))
+  let roof=approach*smoothstep(-4.83,1.72,p.z)*(1.-smoothstep(38.,49.,p.z))
           *(1.-smoothstep(14.,19.,abs(p.x)));
   let L=caveDir(sun);
   let q=p.xz-cenoteTop.xz;
@@ -50,7 +57,7 @@ fn caveLight(world:vec3f,sun:vec3f)->CavernLight {
   let skyIrradiance=vec3f(.008,.017,.019)+vec3f(.067,.093,.119)*portal
                    +vec3f(.067,.114,.126)*dome*dome;
   let diffuse=mix(vec3f(1.),skyIrradiance,roof)+vec3f(.043,.181,.183)*glow;
-  return CavernLight(p,roof,direct,diffuse,axis,glow);
+  return CavernLight(p,roof,direct,diffuse,axis,glow,approach);
 }
 
 // Rays missing the planar image can still see sky through the openings.
@@ -161,7 +168,7 @@ export function transform(source,id){
     let ring=6.97*springR-8.29*tTime;
     let travel=sin(ring+.73*sin(3.57*springDelta.y+2.05*tTime));
     let width=(1.-smoothstep(.63,9.,springR))*(.54+.46*sin(3.46*springR-5.86*tTime));
-    slope+=.079*travel*width*springDelta/max(.17,springR);
+    slope+=cavern.approach*.079*travel*width*springDelta/max(.17,springR);
   }
 ${normal}`);
   const unresolved='unresolved * damp.z * damp.z * sl3 * sl3';
@@ -178,7 +185,7 @@ ${normal}`);
                                    dxXZ*.238,dyXZ*.238);
     let pressure=springR+.54*(agitation.r-.5)+.16*sin(springR*5.7-6.28*tTime);
     let churn=1.-smoothstep(.15,3.49,pressure);
-    foam=max(foam,churn*(.61+.23*agitation.g));
+    foam=max(foam,cavern.approach*churn*(.61+.23*agitation.g));
   }`);
   for(const name of ['ambient','ambientU']){
     const sky='let '+name+' = skyLod(vec3f(0.0, 1.0, 0.0), skyMaxLod)';
@@ -209,7 +216,7 @@ ${normal}`);
   // twelve metres beyond the visible bed. Carry Snell projection all
   // the way to the mouth. Keep the original foreground and UV guards.
   const incidence='let incidence = max(.77*nearWave, smoothstep(.185,.715,viewSlope));';
-  shade(incidence,`let shoal=smoothstep(-27.,-17.,cavern.p.z)*(1.-smoothstep(14.,23.,abs(cavern.p.x)))
+  shade(incidence,`let shoal=cavern.approach*smoothstep(-27.,-17.,cavern.p.z)*(1.-smoothstep(14.,23.,abs(cavern.p.x)))
                 *(1.-smoothstep(32.,40.,cavern.p.z))*smoothstep(.54,2.24,thick);
       let incidence = max(shoal,max(.77*nearWave, smoothstep(.185,.715,viewSlope)));`);
   const radius='let radius = .002 + .010 * smoothstep(.055,.24,viewSlope) + .101 * incidence * incidence;';
@@ -249,10 +256,11 @@ export const CAVE_CAP_OCEAN_WGSL=oceanShader(true,true);`);
   const start="    this.capSurface = makeSurface('none', 1, 1, true);";
   edit(start,start+`
     this.inCave=false;
+    this.caveApproach=false;
     this.caveSurface=makeSurface('none',1,1,false,true);
     this.caveCaps=makeSurface('none',1,1,true,true);`);
   const select='renderPass.setPipeline(capView ? this.capSurface : side < -0.5 ? p.pipeline : side > 0.5 ? p.underside : p.crossing);';
-  edit(select,`if(this.inCave && p === this.noWakePipelines)renderPass.setPipeline(capView ? this.caveCaps : this.caveSurface);
+  edit(select,`if((this.inCave || this.caveApproach) && p === this.noWakePipelines)renderPass.setPipeline(capView ? this.caveCaps : this.caveSurface);
     else ${select}`);
   return code;
 }

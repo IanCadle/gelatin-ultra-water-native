@@ -10,14 +10,16 @@ import {LIT_WATER_WGSL,SHADOW_SAMPLING_WGSL} from '../../src/water/waterWgsl.js'
 // weight skips the entire material, including its paired normal sample.
 // Accumulating in XYZ order keeps triplanar blending deterministic.
 function strata(){
-  const plates=[['slab','base',6],['shale','bed',21],['detail','pores',12],
-    ['mineral','wash',8]];
+  const plates=[['slabPlate','base',6],['shalePlate','bed',21],['gritPlate','pores',12],
+    ['mineralPlate','wash',8]];
   const names=[...new Set(plates.map(p=>p[1]))];
   let body=names.map(q=>`  let dx_${q}=dpdx(${q}); let dy_${q}=dpdy(${q});`).join('\n');
-  for(const [tex] of plates)body+='\n  var '+tex+'=vec3f(0.);';
-  body+='\n  var facet=vec3f(0.);\n  var cavities=0.;';
+  // Layers 6 and 12 carry roughness in alpha. Layers 7 and 13 carry
+  // relative relief in alpha. Reuse the filtered values at both scales.
+  for(const [tex] of plates)body+='\n  var '+tex+'=vec4f(0.);';
+  body+='\n  var facet=vec3f(0.);\n  var cavities=0.;\n  var relief=0.;';
   for(const [axis,uv,gradient] of [['x','zy','0.,s.y,s.x'],['y','xz','s.x,0.,s.y'],['z','xy','s.x,s.y,0.']]){
-    const sample=(q,layer)=>`textureSampleGrad(tiles,repeatS,${q}.${uv},${layer},dx_${q}.${uv},dy_${q}.${uv}).rgb`;
+    const sample=(q,layer)=>`textureSampleGrad(tiles,repeatS,${q}.${uv},${layer},dx_${q}.${uv},dy_${q}.${uv})`;
     body+=`\n  if(W.${axis}>0.&&i.kind<4u){\n`;
     for(const [dest,q,layer] of plates)body+=`    ${dest}+=${sample(q,layer)}*W.${axis};\n`;
     // Each projection has its own tangent directions. Combining the
@@ -26,6 +28,7 @@ function strata(){
     let fine=${sample('pores',13)};
     let s=(coarse.rg-.5)*bodyRelief+(fine.rg-.5)*poreRelief;
     facet+=vec3f(${gradient})*W.${axis};
+    relief+=mix(coarse.a,fine.a,.59)*W.${axis};
     cavities+=coarse.b*(.67+.33*fine.b)*W.${axis};
   }`;
   }
@@ -103,8 +106,13 @@ fn ripples(p:vec3f,t:f32)->f32{
   let wash=p*CLIFF_WASH;
   let footprint=length(fwidth(p));
   let bodyRelief=mix(2.16,1.7,outside)*(1.-.28*smoothstep(.04,.22,footprint));
-  let poreRelief=.54*(1.-smoothstep(.012,.09,footprint));
+  let resolved=1.-smoothstep(.012,.09,footprint);
+  let poreRelief=mix(.95,.54,outside)*resolved;
 ${strata()}
+  let slab=slabPlate.rgb;
+  let detail=gritPlate.rgb;
+  let shale=shalePlate.rgb;
+  let mineral=mineralPlate.rgb;
   let n=normalize(G+facet-G*dot(facet,G));
   let fracture=smoothstep(.095,.256,min(shale.g*1.17,slab.g));
   let deposit=smoothstep(.43,.66,mineral.r+.12*slab.r-.08*shale.b);
@@ -142,8 +150,14 @@ ${strata()}
              *smoothstep(.11,.64,G.y+.29*wet);
     let caveStone=albedo*vec3f(.68,.83,.91)*(.81+.34*detail.g);
     albedo=mix(albedo,caveStone,1.-outside);
-    albedo=mix(albedo,vec3f(.019,.079,.029)*(.37+1.4*mineral.g),niche*.84);
+    // Moss follows the recessed pores. Leave the fractured high spots
+    // visible through the green patches even on a saturated shelf.
+    let textureWeight=resolved*(1.-outside);
+    let crest=clamp((relief-.5)*3.4,-1.,1.)*textureWeight;
+    let cover=clamp(niche*(.84-.37*crest),0.,.94);
+    albedo=mix(albedo,vec3f(.019,.079,.029)*(.37+1.4*mineral.g),cover);
     albedo=mix(albedo,vec3f(.044,.068,.056)*(.51+detail.g),seaLife*.67);
+    albedo*=1.+.31*crest+.29*(detail.g-.49)*textureWeight;
     if(i.kind==1u){albedo*=vec3f(1.08,1.11,1.09);}
     if(i.kind==2u){albedo=vec3f(.321,.337,.317)*(.48+.8*detail.r);}
     if(i.kind==3u){albedo=vec3f(.166,.082,.094)*(.46+slab.g);}
@@ -174,12 +188,26 @@ ${strata()}
     let diffuse=albedo*(indirect*contact+f.lux.rgb*direct*max(dot(n,light),0.)*cavities);
     let R=reflect(-V,n);
     let edge=pow(1.-clamp(dot(n,V),0.,1.),4.);
-    let film=wet*(.01+.25*edge)*(.4+.7*detail.r);
+    // Wet recesses hold a smoother film. Rough, exposed grains break up
+    // both the reflected skylight and the broad green pool reflection.
+    let rough=mix(slabPlate.a,gritPlate.a,.63);
+    let polish=clamp(.62+2.9*(.76-rough)-.22*crest-.26*cover,.11,.96);
+    let film=wet*(.019+.19*edge)*(.36+.68*polish)*(.46+.54*cavities);
     let glint=pow(max(0.,dot(R,normalize(bounce))),14.)*poolLight*vec3f(.31,1.18,1.24);
     let sideGlint=pow(max(0.,dot(R,normalize(pocket))),10.)*returnLight*vec3f(.41,1.06,.92);
     let portal=pow(max(0.,dot(R,normalize(vec3f(0.,3.,-2.)-p))),17.)*door*vec3f(1.8,2.4,2.7);
-    let filmLight=film*(glint+portal+sideGlint+.32*ambient);
-    col=diffuse+highlight+(filmLight+.002)*contact;
+    // Intersect the reflected cone with the same roof opening used by
+    // the pool. Keep the skylight out of the entrance passage and roof.
+    let rise=cenoteTop.y-p.y;
+    let hit=p.xz-cenoteTop.xz+R.xz*max(0.,rise)/max(.065,R.y);
+    let spread=.17+.39*(1.-polish);
+    let opening=1.-smoothstep(.88-spread,.88+spread,length(hit/cenoteRadius));
+    let vent=opening*smoothstep(.06,.38,R.y)*smoothstep(.2,2.,rise)*
+      smoothstep(5.5,13.,p.z)*smoothstep(.06,.43,light.y);
+    let skyFilm=vec3f(.36,.49,.57)*vent;
+    let filmLight=film*(glint+portal+sideGlint+skyFilm+.32*ambient);
+    let litFace=smoothstep(.0,.22,dot(n,light));
+    col=diffuse+highlight*litFace*(.42+.68*polish)+(filmLight+.002)*contact;
   }
   // The soffit remains in skylight and bounce light. Across the exposed
   // lip, sample the same live sky irradiance and solar occluders as the

@@ -27,19 +27,28 @@ nav a{padding:0 16px;color:#c7dbdf}
 nav span{font-variant-numeric:tabular-nums;font-size:12px;font-weight:500;opacity:.8}
 nav a:hover{background:#ffffff12}
 nav a[aria-current]{color:#06242a;background:var(--mint)}
-#save{padding:0 16px;border:1px solid #ffffff38}
-#save:hover{background:#ffffff12}
+#save,#counters{padding:0 14px;border:1px solid #ffffff38}
+#save:hover,#counters:hover{background:#ffffff12}
+#counters{margin-left:auto}
+#counters::before{content:"";width:10px;height:10px;border-radius:50%;border:1px solid currentColor}
+#counters[aria-pressed=true]{color:var(--mint);border-color:var(--mint)}
+#counters[aria-pressed=true]::before{background:currentColor}
 [hidden]{display:none}
 #notice{color:#ffdcb3}
+@media(max-width:940px){
+  nav{width:100%}
+  nav a,#counters,#save{flex:1;justify-content:center}
+}
 @media(max-width:600px){
   header a{font-size:13px;gap:4px}
   h1{gap:7px}
   h1 svg{width:26px}
   h1 span{padding-left:8px}
-  nav,nav a,#save{flex:1;justify-content:center}
   nav a{padding:0 9px}
-  footer{flex-direction:column;align-items:stretch}
+  #counters,#save{padding:0 5px;font-size:13px}
+  footer{gap:8px}
 }
+@media(max-width:480px){nav span{display:none}nav a{padding:0 6px;font-size:13px}}
 @media(max-width:370px){h1 span{display:none}}
 </style>
 </head>
@@ -56,9 +65,11 @@ nav a[aria-current]{color:#06242a;background:var(--mint)}
   <p id="notice" role="status" hidden>This film couldn’t load. Check that its MP4 is in the same folder as this page.</p>
   <footer>
     <nav aria-label="Choose a film">
+      <a href="?film=tour" id="tour">Island tour <span>3:00</span></a>
+      <a href="?film=flight" id="flight">Full flight <span>6:36</span></a>
       <a href="?film=trailer" id="trailer">Trailer <span>1:00</span></a>
-      <a href="?film=flight" id="flight">Drone flight <span>6:36</span></a>
     </nav>
+    <a id="counters" role="button" href="?film=tour-stats" hidden>FPS + triangles</a>
     <a id="save" download hidden>
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v11M5 8l5 5 5-5M2 13v4h16v-4"/></svg>
       Download MP4
@@ -66,22 +77,47 @@ nav a[aria-current]{color:#06242a;background:var(--mint)}
   </footer>
 </main>
 <script>
-const flight=new URLSearchParams(location.search).get('film')==='flight';
-const link=document.getElementById(flight?'flight':'trailer');
-const name=flight?'Drone flight':'Trailer';
-const file=flight?'Ultra-Water-Drone-Flight.mp4':'Ultra-Water-Trailer.mp4';
+const films={
+  tour:['Island tour','Ultra-Water-Island-Tour',180,'tour-stats'],
+  flight:['Full flight','Ultra-Water-Drone-Flight',396,'stats'],
+  trailer:['Trailer','Ultra-Water-Trailer',60]
+};
+const params=new URLSearchParams(location.search);
+const key=params.get('film');
+const stats=key==='stats'||key==='tour-stats';
+const selected=key==='stats'||key==='flight'?'flight':key==='trailer'?'trailer':'tour';
+const link=document.getElementById(selected);
+const [title,base,duration,alternate]=films[selected];
+const name=title+(stats?' with FPS and triangles':'');
+const file=base+(stats?'-Stats':'')+'.mp4';
 const video=document.querySelector('video'),save=document.getElementById('save');
 document.title='Ultra Water · '+name+' · Gelatin';
 link.setAttribute('aria-current','page');
 video.setAttribute('aria-label','Ultra Water '+name);
-save.href=file;
+save.download=file;
+save.href=file+'?v=island';
 save.setAttribute('aria-label','Download MP4 · '+name);
 video.addEventListener('loadedmetadata',()=>{save.hidden=false});
 video.addEventListener('error',()=>{
   save.hidden=true;
   document.getElementById('notice').hidden=false;
 });
-video.src=file;
+// Each pair shares its own clock. Keep the same shot when switching HUD.
+if(alternate){
+  const toggle=document.getElementById('counters');
+  toggle.hidden=false;
+  toggle.setAttribute('aria-pressed',String(stats));
+  const target='?film='+(stats?selected:alternate);
+  toggle.href=target;
+  toggle.addEventListener('click',()=>{toggle.href=target+'&t='+video.currentTime.toFixed(3)});
+  toggle.addEventListener('keydown',e=>{if(e.key===' '){e.preventDefault();toggle.click()}});
+  if(stats){
+    document.getElementById('tour').href='?film=tour-stats';
+    document.getElementById('flight').href='?film=stats';
+  }
+}
+const t=Number(params.get('t'));
+video.src=save.href+(t>0&&t<duration?'#t='+t:'');
 </script>
 </body>
 </html>

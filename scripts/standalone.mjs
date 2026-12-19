@@ -1,6 +1,6 @@
 // A self-contained file: preview. Vite's normal build emits the shoreline
 // worker separately, even with code splitting off and a large inline limit.
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { build } from 'vite';
@@ -104,6 +104,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const live = await readFile(new URL('./island/live.html', import.meta.url), 'utf8');
     const link = '<a href="Review.html">Review</a>';
     await writeFile(dir + '/Live.html', existsSync(dir + '/Review.html') ? live : live.replace(link, ''));
+    await copyFile(new URL('./island/films.html', import.meta.url), dir + '/Films.html');
+    await copyFile(new URL('../docs/Island.webp', import.meta.url), dir + '/Island-poster.webp');
   }
   console.log('Open preview/Ultra-Water.html in Chrome or Edge.');
 }

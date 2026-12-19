@@ -1,10 +1,11 @@
-# Ultra Water 2.0.1 · Smoother startup
+# Ultra Water 2.0.2 · Tidal cave and island tour
 
-This browser update addresses the burst of CPU use when the island first loads.
+This browser update improves the approach to the tidal cave and the waterfall inside it.
 
-- Ocean and terrain shaders now share a queue of up to six concurrent compilation jobs. The limit scales down with the number of logical processors available to the browser.
-- A background worker builds the coast, valley and cliffs. The remaining scene work gives the browser regular opportunities to handle input and paint. Browsers that block workers use the same geometry generators in smaller batches.
-- The loading screen shows completed shader jobs. The update preserves scene geometry, rendering settings, audio and controls.
+- The water blends gradually into the cave as the camera approaches. Changes to glare, underwater visibility and rock detail keep the entrance clearer.
+- The lower waterfall spills over a visible rock ledge. Follow the falling water from the upper stream into the pool.
+- The [recording tools](https://github.com/IanCadle/gelatin-ultra-water-native#recording-the-flight) now export a three-minute tour with stereo sound. The two versions share the same shots, with optional measured FPS and triangle counts. The tour includes the pier dive, the starfish in the surf, jet ski, reef, squid, cave, highland river, falls and sunset.
+- The interactive flight still covers the full 71-view route. The browser keeps the startup improvements from version 2.0.1.
 
 ## Exploring the island
 

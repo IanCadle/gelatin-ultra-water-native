@@ -18,7 +18,9 @@ export function mixFlight(shots,pcm){
     for(let i=0;i<shots.length;i++){
       const s=shots[i];
       assert.ok(Number.isFinite(s.waterHeight)&&s.eye.length===3&&s.forward.length===3);
-      const p=field.sample(s.time,s.eye,s.forward,s.submerged,s.waterHeight,s.boat);
+      // The lap may begin at the pier. Keep the audio clock running
+      // across the route's 396 -> 0 wrap without resetting the sources.
+      const p=field.sample(s.elapsed??s.time,s.eye,s.forward,s.submerged,s.waterHeight,s.boat);
       mixer.control(p);
       enters=p[46];exits=p[47];
       if(s.boat)boatFrames++;

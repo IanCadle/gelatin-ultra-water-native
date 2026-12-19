@@ -1,4 +1,4 @@
-// Usage: node scripts/island/trailer.mjs <finished flight directory> [--titles-only]
+// Usage: node scripts/island/trailer.mjs <finished flight directory> [--start-at=192] [--titles-only]
 // The presentation master contains the original unsplit simulation and stereo mix.
 // Each trim is a half-open interval at exactly 60 Hz, with no retiming.
 import assert from 'node:assert/strict';
@@ -6,6 +6,10 @@ import {mkdirSync,writeFileSync,renameSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {resolve,join} from 'node:path';
 
+// Edit points are positions on the live camera rail. Keep each shot
+// and its audio handles together when using the pier-first master.
+const startAt=Number(process.argv.find(a=>a.startsWith('--start-at='))?.split('=')[1]??0);
+assert.ok(startAt===0||startAt===192,'Expected an aerial or pier-first master');
 const edits=[
   ['Pier approach',0,3.75],
   ['Wake',265.35,271.10],
@@ -16,7 +20,7 @@ const edits=[
   ['Plunge pool',142,146],
   ['River mouth',164,168],
   ['Starfish',218.75,222.5],
-  ['Dive',190.75,195.75],
+  startAt?['Dive',192.5,197.5]:['Dive',190.75,195.75],
   ['Reef',285.5,289],
   ['Squid',310.5,313],
   ['Golden hour',333.25,340]
@@ -57,7 +61,9 @@ let total=0,prior='';
 for(const [i,[name,start,endAt]] of edits.entries()){
   const n=Math.round((endAt-start)*60),pre=i?6:0,post=i===edits.length-1?0:6;
   assert.ok(start>=0&&endAt<=396&&n>0&&Math.abs(n/60+start-endAt)<1e-7);
-  args.push('-threads','2','-ss',(start-pre/60).toFixed(5),'-t',((n+pre+post)/60).toFixed(5),'-i',input);
+  const source=(start+396-startAt)%396-pre/60;
+  assert.ok(source>=0&&source+(n+pre+post)/60<=396,'Shot crosses the master boundary');
+  args.push('-threads','2','-ss',source.toFixed(5),'-t',((n+pre+post)/60).toFixed(5),'-i',input);
   filters.push('['+i+':v]trim=start_frame='+pre+':end_frame='+(pre+n)+',settb=1/60,setpts=N[v'+i+']');
   video.push('[v'+i+']');
   // Real sound from either side of a cut overlaps for 200 ms. The dive and
@@ -73,7 +79,7 @@ filters.push(video.join('')+'concat=n='+edits.length+':v=1:a=0,settb=1/60,setpts
   'fade=out:start_frame=3330:nb_frames=156:color=0x03161c,ass='+titleFile+',fade=out:start_frame=3560:nb_frames=39[v]');
 filters.push(prior+'afade=t=out:st=57.65:d=2.35,alimiter=limit=0.90:level=0:latency=1,atrim=end_sample=2880000[a]');
 args.push('-filter_complex',filters.join(';'),'-map','[v]','-map','[a]',
-  '-c:v','libx264','-preset','fast','-threads','8','-crf','16','-maxrate','24M','-bufsize','44M',
+  '-c:v','libx264','-preset','fast','-threads','8','-crf','15','-maxrate','42M','-bufsize','84M',
   '-r','60','-g','120','-pix_fmt','yuv420p','-color_range','tv','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709',
   '-c:a','aac','-b:a','256k','-ar','48000','-movflags','+faststart',
   '-metadata','title=Gelatin | Ultra Water','-metadata','comment=Procedural island showcase in WebGPU','Trailer-check.mp4');
